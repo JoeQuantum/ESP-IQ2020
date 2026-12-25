@@ -40,8 +40,14 @@ def generate(kind, component=COMPONENT):
                     block((COMPONENT / 'fan/iq2020_fan.cpp').read_text(), 'void IQ2020Fan::control(')]
         start = source.index('// IQ2020 -> Salt System Request')
         end = source.index('// IQ2020 -> SPA connection kit Response', start)
+        # Keep the controller address/operation guard and the two salt branches.
+        # The other connection-kit replies depend on unrelated platform stubs.
+        controller = block(source, '// IQ2020 -> SPA connection kit Response')
+        guard = controller[:controller.index('{') + 1]
+        salt_ack = block(controller, 'if ((cmdlen == 9) && (processingBuffer[5] == 0xE1)')
+        salt_status = block(controller, 'if ((cmdlen == 26) && (processingBuffer[5] == 0x1E)')
         methods.append('void IQ2020Component::saltFrame(unsigned char *processingBuffer, int cmdlen) {\n'
-                       + source[start:end] + '\n}')
+                       + source[start:end] + guard + '\n' + salt_ack + '\n' + salt_status + '\n}\n}')
         ack = block(source, 'if ((pending_temp != NOT_SET) && (cmdlen == 9)')
         methods.append('void IQ2020Component::acknowledgeTemperature() { int cmdlen=9; unsigned char processingBuffer[9]={0,0,0,0,0,1,9,6,0};\n' + ack + '\n}')
     elif kind == 'rx':

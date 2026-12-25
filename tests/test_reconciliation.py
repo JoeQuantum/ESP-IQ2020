@@ -39,12 +39,19 @@ class ControlsTests(NativeHarness):
         self.assertEqual(self.results['zero']['packets'], 1)
 
     def test_salt_requests_never_confirm_physical_output(self):
-        for case in ('salt_request', 'salt_ace', 'salt_invalid'):
+        for case in ('salt_request', 'salt_ace', 'salt_invalid', 'salt_ack', 'salt_status_invalid'):
             with self.subTest(case=case):
                 result = self.success('controls', case)
                 self.assertEqual((result['shown'], result['number_pending']), (3, 0))
         expired = self.success('controls', 'salt_timeout')
         self.assertEqual((expired['packets'], expired['shown'], expired['number_pending']), (4, 3, -127))
+
+    def test_controller_salt_status_confirms_zero_and_restore_without_retry(self):
+        for case, level, packets in [('salt_status', 0, 1), ('salt_status_restore', 1, 2)]:
+            with self.subTest(case=case):
+                result = self.success('controls', case)
+                self.assertEqual((result['shown'], result['number_pending'], result['packets']),
+                                 (level, -127, packets))
 
     def test_salt_confirmation_requires_matching_readback(self):
         for case, shown, pending in [('salt_match', 0, -127), ('salt_different', 1, 0),

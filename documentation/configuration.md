@@ -672,8 +672,8 @@ from 0 to 360 minutes. Writing either requires a known companion length. Switch
 Optional number `maximum` is a 1–5 brightness limit; 0 retains the default. Number requests must be
 finite integral values within the datapoint's range. Salt output accepts 0–10;
 zero uses the existing FreshWater or legacy ACE route according to the observed
-module. Wire construction is tested for both routes; actual controller behavior
-still requires hardware validation.
+module. Both routes have packet tests. A [live test on a Hot Spring Aria](https://github.com/Ylianst/ESP-IQ2020/pull/136#issuecomment-8056684149)
+confirmed that the reported setting held at zero until restored to one.
 
 `text_sensor.versionstr` is optional. RTC/status-only text configurations can omit
 it; startup polling skips unavailable version configuration and retains the
@@ -691,6 +691,12 @@ applies requests for the emulated address.
 The read-only sensor does not require a number platform. To control
 output, use `number` datapoint 5. This level is not salt concentration or cartridge
 condition.
+
+When troubleshooting a setting that returns to 1, check which component
+revision the device is running. The `numberAction` debug line records a request,
+including any retries. Check the reported state of number datapoint 5 after
+the next poll to see whether the setting held. Changing the YAML minimum
+cannot make firmware that rejects zero send the command.
 
 ```yaml
 sensor:

@@ -97,11 +97,26 @@ int main(int argc,char**argv){
     c.salt_module_address=ace ? 0x24 : 0x29;
     c.ace_emulation_=mode=="salt_ace_emulated";
     c.freshwater_emulation_=mode=="salt_emulated";
+    if(mode=="salt_status" || mode=="salt_status_restore") c.setNumberState(NUMBER_SALT_POWER,1);
     n.control(0);
     unsigned char request[21]={0x1C,(unsigned char)c.salt_module_address,1,15,0x40,0x1E,1,0};
     // Inspect a controller request or our own FreshWater transmission echoed on the bus.
     c.saltFrame(ace ? request : c.stream.packets.front().data(),21);
-    if(mode=="salt_timeout") {
+    if(mode=="salt_ack") {
+      unsigned char ack[9]={0x1C,0x1F,1,3,0x80,0xE1,2,6};
+      c.saltFrame(ack,9);
+    } else if(mode=="salt_status" || mode=="salt_status_invalid" || mode=="salt_status_restore") {
+      unsigned char status[26]={0x1C,0x1F,1,20,0x80,0x1E,3,0};
+      if(mode=="salt_status_invalid") status[7]=11;
+      c.saltFrame(status,26);
+      if(mode=="salt_status_restore") {
+        n.control(1);
+        status[7]=1;
+        c.saltFrame(status,26);
+      }
+      fake_millis+=201;
+      c.loop();
+    } else if(mode=="salt_timeout") {
       for(int i=0;i<5;i++){fake_millis+=201;c.loop();}
     } else if(mode=="salt_match" || mode=="salt_different" || mode=="salt_invalid" || mode=="salt_newer") {
       if(mode=="salt_newer") n.control(6);
