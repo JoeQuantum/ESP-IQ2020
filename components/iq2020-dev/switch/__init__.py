@@ -18,6 +18,8 @@ CONFIG_SCHEMA = switch.switch_schema(IQ2020Switch).extend({
 
 async def to_code(config):
     cg.add_define("USE_IQ2020_SWITCH")
+    if config[CONF_SWITCH_DATAPOINT] == 9:
+        cg.add_define("USE_IQ2020_AUDIO")
     server = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(server, config)
     await switch.register_switch(server, config)

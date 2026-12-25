@@ -7,7 +7,13 @@
 #define USE_SENSOR
 #define ESP_LOGD(...)
 struct Sensor {float value=NAN;int count=0;void publish_state(float v){value=v;count++;}};
+uint32_t millis(){return 1000;}
 struct IQ2020Component {
+  uint32_t checksum_errors_=0,iq_attempts_=0,next_poll=0,polling_rate_=65;
+  IQ2020Response iq_response_,controller_response_;
+  std::string versionstr;
+  bool version_polling_done=true;
+  bool iqConfigured() const; void onIQStatus(); void onControllerStatus();
   unsigned char processingBuffer[IQ202BUFLEN]{};int processingBufferLen=0,got_iq_data=0;
   Sensor a,b,c,orp,chlorine,ph,hours;
   Sensor *iq_va_sensor_=&a,*iq_vb_sensor_=&b,*iq_vc_sensor_=&c,*iq_orp_sensor_=&orp;
@@ -22,6 +28,11 @@ int main(int argc,char**argv){
   std::string mode=argv[1],hex=argv[2];std::vector<unsigned char> sample;
   for(size_t i=0;i<hex.size();i+=2)sample.push_back(std::stoi(hex.substr(i,2),nullptr,16));
   IQ2020Component c;
+  if(mode=="health") {
+    c.processRawIQ2020Data(sample.data(),sample.size());
+    std::printf("{\"controller\":%d,\"iq\":%d,\"errors\":%u}\n",c.controller_response_.seen,c.iq_response_.seen,c.checksum_errors_);
+    return 0;
+  }
   if(mode=="split") {c.processRawIQ2020Data(sample.data(),10);c.processRawIQ2020Data(sample.data()+10,sample.size()-10);}
   else if(mode=="overlap") {std::vector<unsigned char> all;for(int i=0;i<3;i++)all.insert(all.end(),sample.begin(),sample.end());c.processRawIQ2020Data(all.data(),all.size());}
   else if(mode=="bad_checksum") {sample.back()^=1;c.processRawIQ2020Data(sample.data(),sample.size());}

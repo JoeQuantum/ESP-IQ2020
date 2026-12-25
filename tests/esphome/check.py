@@ -21,6 +21,15 @@ def classify(name, stage, result):
 
 def configs():
     chemistry = [{'platform': 'iq2020', 'iq_chlorine': {'name': 'Chlorine'}, 'iq_ph': {'name': 'pH'}, 'iq_hoursleft': {'name': 'IQ hours'}}]
+    diagnostics = {
+        'controller_response_age': {'name': 'Controller response age'},
+        'iq_response_age': {'name': 'IQ response age'},
+        'checksum_errors': {'name': 'Checksum errors'},
+    }
+    health = {
+        'controller_connected': {'name': 'Controller connected'},
+        'iq_connected': {'name': 'IQ connected'},
+    }
     control = {
         'number': [{'platform': 'iq2020', 'name': 'Salt output', 'datapoint': 5}],
         'switch': [{'platform': 'iq2020', 'name': 'Boost', 'datapoint': 8}],
@@ -35,8 +44,10 @@ def configs():
         'salt-sensor': {'sensor': [{'platform': 'iq2020', 'salt_power': {'name': 'Salt reported output'}, 'salt_cartridge_age_days': {'name': 'Cartridge age'}, 'salt_days_since_manual_test': {'name': 'Days since test'}, 'salt_generation_hours': {'name': 'Generation hours'}}]},
         'iq-ph-only': {'sensor': [{'platform': 'iq2020', 'iq_ph': {'name': 'pH'}}]},
         'controls': control,
+        'lights-diagnostics': {'select': [{'platform': 'iq2020', 'name': 'Light color', 'datapoint': 1}],
+                               'binary_sensor': [{'platform': 'iq2020', **health}]},
         'select-without-number': {'select': select},
-        'full': {**control, 'sensor': chemistry,
+        'full': {**control, 'sensor': [{**chemistry[0], **diagnostics}],
                  'number': control['number'] + [{'platform': 'iq2020', 'name': 'Filter 1', 'datapoint': 11}, {'platform': 'iq2020', 'name': 'Filter 2', 'datapoint': 12}],
                  'switch': control['switch'] + [{'platform': 'iq2020', 'name': 'Economy', 'datapoint': 11}],
                  'select': select + [
@@ -49,7 +60,7 @@ def configs():
                  'button': [{'platform': 'iq2020', 'name': 'Confirm test', 'datapoint': 2},
                             {'platform': 'iq2020', 'name': 'Reboot Controller', 'datapoint': 3,
                              'entity_category': 'config', 'disabled_by_default': True}],
-                 'binary_sensor': [{'platform': 'iq2020', 'salt_level_confirmed': {'name': 'Confirmed'}}]},
+                 'binary_sensor': [{'platform': 'iq2020', **health, 'salt_level_confirmed': {'name': 'Confirmed'}}]},
     }
 
 

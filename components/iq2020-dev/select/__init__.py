@@ -21,6 +21,8 @@ CONFIG_SCHEMA = select.select_schema(IQ2020Select).extend({
 
 async def to_code(config):
     cg.add_define("USE_IQ2020_SELECT")
+    if config[CONF_SELECT_DATAPOINT] == 0:
+        cg.add_define("USE_IQ2020_AUDIO")
     server = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(server, config)
 

@@ -42,10 +42,25 @@ logger:
 ## Freshwater IQ polling
 
 The `iq2020` and `iq2020-dev` components preserve polling attempts while `active: false`,
-including during the configured `delaystart`. Any Freshwater IQ sensor can
-enable polling; configuring chlorine alongside pH or ORP is not required.
-After three unanswered requests, it retries at the configured `polling_rate`
+including during the configured `delaystart`. Any FreshWater IQ measurement can
+enable polling, including pH or ORP alone. After three unanswered requests,
+the component retries at the configured `polling_rate`
 interval (65 seconds by default) until a valid IQ response arrives, even if
 other spa traffic postpones general polling. General polling continues between
-retries. These changes address missed IQ initialization, but do not establish
-the cause of the complete RS485 failure reported with ESPHome 2026.11.
+retries. When an IQ query and a general poll are due together, the general
+poll follows one second later to allow time for the IQ reply.
+
+If a previously responsive IQ module falls silent for five minutes or three
+polling intervals, whichever is longer, the component resumes status requests
+at `polling_rate`. A valid reply stops retries. The component never reboots the
+spa or adjusts chemistry in response to silence. Configuring only
+[communication diagnostics](configuration.md#communication-diagnostics)
+does not enable IQ queries. Passive mode still records valid replies.
+
+Audio discovery runs only when audio source, audio power, or an audio number
+control is configured. It ends on a response or after three attempts. With
+working controller replies, light selectors alone no longer keep the component
+on the five-second startup schedule.
+
+These checks can help isolate missing responses. The cause of the complete
+RS485 failure reported with ESPHome 2026.11 remains unconfirmed.

@@ -95,6 +95,29 @@
 #define NOT_SET -127
 #define LIGHTS_COLOR_CYCLE_OFF 9 // Select value for a paused color cycle (optional 9th color option)
 
+// Accumulate unsigned deltas across millis() rollover. Saturate after ~49 days
+// of silence so an old response can never look recent again.
+struct IQ2020Response {
+	bool seen = false;
+	uint32_t age_ms = 0;
+	uint32_t updated_at = 0;
+
+	void record(uint32_t now) {
+		seen = true;
+		updated_at = now;
+		age_ms = 0;
+	}
+
+	void update(uint32_t now) {
+		if (!seen) return;
+		uint32_t elapsed = now - updated_at;
+		updated_at = now;
+		age_ms += std::min(elapsed, UINT32_MAX - age_ms);
+	}
+
+	bool recent(uint32_t timeout) const { return seen && age_ms < timeout; }
+};
+
 class IQ2020Component : public esphome::Component, public esphome::api::CustomAPIDevice {
 public:
 	IQ2020Component() = default;
@@ -130,6 +153,8 @@ public:
 	bool isCoolzoneEnabled() { return this->coolzone_enabled_; }
 	void set_polling_rate(int polling_rate) { this->polling_rate_ = polling_rate; }
 #ifdef USE_BINARY_SENSOR
+	void set_controller_connected_sensor(esphome::binary_sensor::BinarySensor *sensor) { this->controller_connected_sensor_ = sensor; }
+	void set_iq_connected_sensor(esphome::binary_sensor::BinarySensor *sensor) { this->iq_connected_sensor_ = sensor; }
 	void set_connected_sensor(esphome::binary_sensor::BinarySensor *connected) { this->connected_sensor_ = connected; }
 	void set_connectionkit_sensor(esphome::binary_sensor::BinarySensor *present) { this->connectionkit_sensor_ = present; }
 	void set_salt_boost_sensor(esphome::binary_sensor::BinarySensor *present) { this->salt_boost_sensor_ = present; }
@@ -138,6 +163,9 @@ public:
 	void set_status_state2_sensor(esphome::binary_sensor::BinarySensor *present) { this->status_state2_ = present; }
 #endif
 #ifdef USE_SENSOR
+	void set_controller_response_age_sensor(esphome::sensor::Sensor *sensor) { this->controller_response_age_sensor_ = sensor; }
+	void set_iq_response_age_sensor(esphome::sensor::Sensor *sensor) { this->iq_response_age_sensor_ = sensor; }
+	void set_checksum_errors_sensor(esphome::sensor::Sensor *sensor) { this->checksum_errors_sensor_ = sensor; }
 	void set_current_f_temp_sensor(esphome::sensor::Sensor *temp) { this->current_f_temp_sensor_ = temp; }
 	void set_target_f_temp_sensor(esphome::sensor::Sensor *temp) { this->target_f_temp_sensor_ = temp; }
 	void set_outlet_f_temp_sensor(esphome::sensor::Sensor *temp) { this->outlet_f_temp_sensor_ = temp; }
@@ -270,6 +298,8 @@ protected:
 	int polling_rate_;
 
 #ifdef USE_BINARY_SENSOR
+	esphome::binary_sensor::BinarySensor *controller_connected_sensor_{nullptr};
+	esphome::binary_sensor::BinarySensor *iq_connected_sensor_{nullptr};
 	esphome::binary_sensor::BinarySensor *connected_sensor_{nullptr};
 	esphome::binary_sensor::BinarySensor *connectionkit_sensor_{nullptr};
 	esphome::binary_sensor::BinarySensor *salt_boost_sensor_{nullptr};
@@ -278,6 +308,9 @@ protected:
 	esphome::binary_sensor::BinarySensor *status_state2_{nullptr};
 #endif
 #ifdef USE_SENSOR
+	esphome::sensor::Sensor *controller_response_age_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_response_age_sensor_{nullptr};
+	esphome::sensor::Sensor *checksum_errors_sensor_{nullptr};
 	esphome::sensor::Sensor *current_f_temp_sensor_{nullptr};
 	esphome::sensor::Sensor *target_f_temp_sensor_{nullptr};
 	esphome::sensor::Sensor *outlet_f_temp_sensor_{nullptr};
@@ -374,8 +407,11 @@ protected:
 	int version_poll_count = 0;     // Number of version poll attempts made
 	bool version_polling_done = false; // Stop gating polling on the version string (got it, gave up, or not configured)
 	int got_audio_data = 0;
-	int got_iq_data = 0;
-	unsigned long last_iq_poll = 0;
+	IQ2020Response controller_response_, iq_response_;
+	uint32_t checksum_errors_ = 0;
+	uint32_t last_diagnostics_ = 0;
+	uint32_t last_iq_poll = 0;
+	uint8_t iq_attempts_ = 0;
 	bool temp_celsius = false;
 	int temp_action = NOT_SET;
 	int coolzone_mode = NOT_SET;    // Last known coolzone mode (0x00 to 0x04)
@@ -409,6 +445,13 @@ protected:
 	void setSelectState(unsigned int selectid, int state);
 	void setNumberState(unsigned int numberid, int value);
 	void pollState();
+	void onControllerStatus();
+	void onIQStatus();
+	void updateCommunication(uint32_t now);
+#ifdef USE_SENSOR
+	bool iqConfigured() const;
+	void pollIQ(uint32_t now);
+#endif
 	int climateActionCode();
 };
 

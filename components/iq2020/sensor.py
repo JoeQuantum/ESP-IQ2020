@@ -89,11 +89,36 @@ CONF_SENSOR_RTC_TIMESTAMP = "rtc_timestamp"
 CONF_SENSOR_COOLZONE_MODE_RAW = "coolzone_mode_raw"
 CONF_SENSOR_COOLZONE_STATE_RAW = "coolzone_state_raw"
 
+CONF_SENSOR_CONTROLLER_RESPONSE_AGE = "controller_response_age"
+CONF_SENSOR_IQ_RESPONSE_AGE = "iq_response_age"
+CONF_SENSOR_CHECKSUM_ERRORS = "checksum_errors"
 CONF_IQ2020_SERVER = "iq2020_server"
 
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_IQ2020_SERVER): cv.use_id(IQ2020Component),
+        cv.Optional(CONF_SENSOR_CONTROLLER_RESPONSE_AGE): sensor.sensor_schema(
+            unit_of_measurement=UNIT_SECOND,
+            icon=ICON_TIMER,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_DURATION,
+            state_class=STATE_CLASS_MEASUREMENT,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional(CONF_SENSOR_IQ_RESPONSE_AGE): sensor.sensor_schema(
+            unit_of_measurement=UNIT_SECOND,
+            icon=ICON_TIMER,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_DURATION,
+            state_class=STATE_CLASS_MEASUREMENT,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional(CONF_SENSOR_CHECKSUM_ERRORS): sensor.sensor_schema(
+            icon=ICON_COUNTER,
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_TOTAL_INCREASING,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
         cv.Optional(CONF_SENSOR_CURRENT_F_TEMPERATURE): sensor.sensor_schema(
             unit_of_measurement=UNIT_FAHRENHEIT,
             device_class=DEVICE_CLASS_TEMPERATURE,
@@ -423,6 +448,18 @@ CONFIG_SCHEMA = cv.Schema(
 
 async def to_code(config):
     server = await cg.get_variable(config[CONF_IQ2020_SERVER])
+
+    if CONF_SENSOR_CONTROLLER_RESPONSE_AGE in config:
+        sens = await sensor.new_sensor(config[CONF_SENSOR_CONTROLLER_RESPONSE_AGE])
+        cg.add(server.set_controller_response_age_sensor(sens))
+
+    if CONF_SENSOR_IQ_RESPONSE_AGE in config:
+        sens = await sensor.new_sensor(config[CONF_SENSOR_IQ_RESPONSE_AGE])
+        cg.add(server.set_iq_response_age_sensor(sens))
+
+    if CONF_SENSOR_CHECKSUM_ERRORS in config:
+        sens = await sensor.new_sensor(config[CONF_SENSOR_CHECKSUM_ERRORS])
+        cg.add(server.set_checksum_errors_sensor(sens))
 
     if CONF_SENSOR_CURRENT_F_TEMPERATURE in config:
         sens = await sensor.new_sensor(config[CONF_SENSOR_CURRENT_F_TEMPERATURE])

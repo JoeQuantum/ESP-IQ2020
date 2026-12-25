@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: [minimal, chemistry, controls, select-without-number, text-only, salt-sensor, iq-ph-only, full]
+        config: [minimal, chemistry, controls, lights-diagnostics, select-without-number, text-only, salt-sensor, iq-ph-only, full]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

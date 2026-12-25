@@ -351,7 +351,6 @@ def polling_harness(component):
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -359,6 +358,8 @@ def polling_harness(component):
 #define ESP_LOGW(...)
 #define ESP_LOGE(...)
 #define USE_TEXT_SENSOR
+#define USE_BINARY_SENSOR
+#define USE_IQ2020_SELECT
 unsigned long clock_ms = 1000;
 unsigned long millis() { return clock_ms; }
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -368,10 +369,14 @@ void *checked_memcpy(void *dst, const void *src, size_t size) {
     return std::memcpy(dst, src, size);
 }
 #define memcpy checked_memcpy
-struct Sensor {};
+struct Sensor {
+    int state = -1;
+    void publish_state(int next) { state = next; }
+};
 struct GPIO {
     void digital_write(bool) {}
-    bool digital_read() { return false; }
+    bool high = false;
+    bool digital_read() { return high; }
 };
 struct Stream {
     std::vector<std::vector<unsigned char>> sent;
@@ -382,20 +387,36 @@ struct Stream {
     }
 };
 '''
-    code += "\n".join(re.findall(r"^#define .+$", header, flags=re.M)) + r'''
+    code += "\n".join(re.findall(r"^#define .+$", header, flags=re.M)) + "\n"
+    code += method(header, "struct IQ2020Response") + r''';
 class IQ2020Component {
 public:
     Stream *stream_;
     GPIO *flow_control_pin_ = nullptr, *trigger_poll_pin_ = nullptr;
-    Sensor *version_sensor_ = nullptr;
+    Sensor *version_sensor_ = nullptr, *connectionkit_sensor_ = nullptr;
+    Sensor *controller_connected_sensor_ = nullptr, *iq_connected_sensor_ = nullptr;
+    Sensor *controller_response_age_sensor_ = nullptr, *iq_response_age_sensor_ = nullptr, *checksum_errors_sensor_ = nullptr;
+    IQ2020Response controller_response_, iq_response_;
+    uint32_t last_diagnostics_ = 0, checksum_errors_ = 0, last_iq_poll = 0;
+    int got_audio_data = 0;
+    int select_pending[SELECTCOUNT], select_state[SELECTCOUNT] = {};
+    uint8_t select_retry[SELECTCOUNT] = {};
+    unsigned long select_deadline[SELECTCOUNT] = {};
+    void setSelectState(int, int) {}
+    void selectAction(int, int, bool) {}
+    void updateCommunication(uint32_t);
+    void onIQStatus();
+    void onControllerStatus();
+    bool iqConfigured() const;
+    void pollIQ(uint32_t);
 #ifdef USE_SENSOR
     Sensor *iq_va_sensor_ = nullptr, *iq_vb_sensor_ = nullptr, *iq_vc_sensor_ = nullptr;
     Sensor *iq_orp_sensor_ = nullptr, *iq_chlorine_sensor_ = nullptr, *iq_ph_sensor_ = nullptr;
     Sensor *iq_hoursleft_sensor_ = nullptr;
 #endif
     bool active_ = true, legacy_polling_ = false, version_polling_done = false;
-    int delay_start_ = 30, version_poll_count = 0, got_iq_data = 0, polling_rate_ = 65;
-    unsigned long activate_at_ = 0, next_poll = 0, next_retry = 0, last_iq_poll = 0;
+    int delay_start_ = 30, version_poll_count = 0, iq_attempts_ = 0, polling_rate_ = 65;
+    unsigned long activate_at_ = 0, next_poll = 0, next_retry = 0;
     unsigned long connectionKit = 1, last_pin_check_time = 0;
     int switch_pending[SWITCHCOUNT], switch_state[SWITCHCOUNT] = {};
     uint8_t switch_retry[SWITCHCOUNT] = {};
@@ -407,6 +428,7 @@ public:
     std::vector<std::vector<unsigned char>> received;
     IQ2020Component(Stream *stream) : stream_(stream) {
         std::fill_n(switch_pending, SWITCHCOUNT, NOT_SET);
+        std::fill_n(select_pending, SELECTCOUNT, NOT_SET);
     }
     void accept() {}
     void read() {}
@@ -431,7 +453,10 @@ public:
     start = source.index("\t// If configured active, hold off")
     end = source.index("\n}\n", start)
     code += source[start:end] + "\n}\n};\n"
-    for name in ("loop", "pollState", "sendIQ2020Command", "processRawIQ2020Data"):
+    code += "#ifdef USE_SENSOR\n" + method(source, "bool IQ2020Component::iqConfigured(") + "\n"
+    code += method(source, "void IQ2020Component::pollIQ(") + "\n#endif\n"
+    for name in ("loop", "pollState", "sendIQ2020Command", "processRawIQ2020Data",
+                 "onControllerStatus", "onIQStatus", "updateCommunication"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
     code += r'''
 void startup() {
@@ -445,7 +470,7 @@ void startup() {
     c.begin();
     for (clock_ms = 1001; clock_ms < 31000; ++clock_ms) c.loop();
     require(stream.sent.empty(), "Startup delay must prevent transmission");
-    require(c.got_iq_data == 0 && !c.version_polling_done, "Inactive polls must not consume attempts");
+    require(c.iq_attempts_ == 0 && !c.version_polling_done, "Inactive polls must not consume attempts");
     clock_ms = 31006;
     c.loop();
     require(c.active_, "Startup delay must automatically enable transmission");
@@ -467,8 +492,11 @@ void retry() {
     IQ2020Component c(&stream);
     c.iq_orp_sensor_ = &sensor;
     clock_ms = 1000; c.pollState();
-    clock_ms = 6000; c.pollState();
-    clock_ms = 11000; c.pollState();
+    c.next_poll = 6000;
+    clock_ms = 5000; c.onControllerStatus();
+    clock_ms = 6000; c.loop();
+    clock_ms = 10000; c.onControllerStatus();
+    clock_ms = 11000; c.loop();
     require(stream.iq_count() == 3, "ORP-only config must make initial attempts");
     clock_ms = 12000; c.pollState();
     require(stream.sent.back()[5] == 2, "General polling must continue between IQ retries");
@@ -480,17 +508,128 @@ void retry() {
     c.next_poll = 300000;
     clock_ms = 141000; c.loop();
     require(stream.iq_count() == 5, "Unanswered IQ polls must continue retrying");
-    c.got_iq_data = 5;
-    clock_ms = 206000; c.pollState();
+    c.onIQStatus();
+    clock_ms = 206000; c.next_poll = clock_ms; c.loop();
     require(stream.iq_count() == 5 && stream.sent.back()[5] == 2, "A received IQ response must stop retries");
-    c.got_iq_data = 3;
+    c.iq_response_ = {};
     c.polling_rate_ = 5;
-    c.last_iq_poll = std::numeric_limits<unsigned long>::max() - 1000;
-    c.next_poll = std::numeric_limits<unsigned long>::max();
+    c.last_iq_poll = UINT32_MAX - 1000;
+    c.next_poll = UINT32_MAX;
     clock_ms = c.last_iq_poll + 4999; c.loop();
     require(stream.iq_count() == 5, "Wrapped retry must not fire early");
     clock_ms = c.last_iq_poll + 5000; c.loop();
     require(stream.iq_count() == 6, "Retry interval must support custom rates and clock wraparound");
+#endif
+}
+void cadence() {
+    Stream stream;
+    IQ2020Component c(&stream);
+    clock_ms = 1000;
+    c.polling_rate_ = 73;
+    c.next_poll = 6000;
+#ifdef USE_IQ2020_AUDIO
+    for (int i = 0; i < 3; ++i) {
+        c.pollState();
+        require(stream.sent.back()[5] == 0x19, "Expected audio discovery");
+        c.onControllerStatus();
+        if (i < 2) require(c.next_poll == 6000, "Discovery must finish before slowing down");
+    }
+#endif
+    c.pollState();
+    require(stream.sent.back()[5] == 2, "Lights alone or exhausted audio discovery must permit general polling");
+    c.onControllerStatus();
+    require(c.next_poll == 74000, "Status must restore custom interval");
+    auto count = stream.sent.size();
+    clock_ms = 73999; c.loop();
+    require(stream.sent.size() == count, "No five-second polling after valid status");
+    clock_ms = 74000; c.loop();
+    require(stream.sent.size() == count + 1, "Next poll due at configured interval");
+    clock_ms = UINT32_MAX - 2000; c.onControllerStatus();
+    clock_ms = uint32_t(clock_ms + 5000); c.loop();
+    require(stream.sent.size() == count + 1, "Wrapped deadline must not trigger early");
+    clock_ms += 68000; c.loop();
+    require(stream.sent.size() == count + 2, "Wrapped deadline must still fire");
+}
+void diagnostics() {
+    Stream stream;
+    IQ2020Component c(&stream);
+    Sensor controller, iq, controller_age, iq_age, errors;
+    c.active_ = false;
+    c.controller_connected_sensor_ = &controller;
+    c.iq_connected_sensor_ = &iq;
+    c.controller_response_age_sensor_ = &controller_age;
+    c.iq_response_age_sensor_ = &iq_age;
+    c.checksum_errors_sensor_ = &errors;
+    clock_ms = 5000; c.loop();
+    require(controller.state == 0 && iq.state == 0, "No replies at boot");
+    require(controller_age.state == -1 && iq_age.state == -1, "Ages start unknown");
+    c.onControllerStatus();
+    clock_ms = 7000; c.onIQStatus();
+    c.checksum_errors_ = 2;
+    clock_ms = 10000; c.loop();
+    require(controller.state == 1 && iq.state == 1, "Both links active");
+#ifdef USE_SENSOR
+    require(controller_age.state == 5 && iq_age.state == 3 && errors.state == 2, "Independent ages and errors");
+#endif
+    clock_ms = 200000; c.loop();
+    require(controller.state == 0 && iq.state == 1, "Three missed status intervals");
+    clock_ms = 307000; c.onControllerStatus(); c.loop();
+    require(controller.state == 1 && iq.state == 0, "Controller status cannot refresh IQ");
+    c.active_ = true;
+    clock_ms += 5000; c.loop();
+    require(stream.iq_count() == 0, "Passive diagnostics must not initiate IQ discovery");
+    IQ2020Response old;
+    old.record(UINT32_MAX - 999);
+    old.update(1000);
+    require(old.age_ms == 2000, "Age crosses rollover");
+    old.update(UINT32_MAX - 1000);
+    old.update(5000);
+    require(!old.recent(300000), "A stale link cannot return after a clock cycle");
+}
+void recovery() {
+#ifdef USE_SENSOR
+    Stream stream;
+    Sensor sensor;
+    IQ2020Component c(&stream);
+    c.iq_ph_sensor_ = &sensor;
+    clock_ms = 1000; c.pollState(); c.onIQStatus();
+    require(stream.iq_count() == 1 && stream.sent.back()[5] == 2, "Initial discovery resumes general polling");
+    clock_ms = 300999; c.onControllerStatus(); c.loop();
+    require(stream.iq_count() == 1, "Do not probe a recently heard IQ");
+    GPIO trigger;
+    trigger.high = true;
+    c.trigger_poll_pin_ = &trigger;
+    clock_ms = 301000; c.loop();
+    trigger.high = false;
+    require(stream.sent.size() == 3, "Pin and IQ requests must not transmit together");
+    require(stream.iq_count() == 2 && stream.sent.back()[5] == 0x23 && stream.sent.back()[6] == 0xd1,
+            "IQ silence must restart status queries despite controller traffic");
+    clock_ms = 302000; c.loop();
+    require(stream.sent.size() == 4 && stream.sent.back()[5] == 2, "Pin request must resume after IQ");
+    clock_ms = 365999; c.loop();
+    require(stream.iq_count() == 2, "No recovery burst");
+    clock_ms = 366000; c.loop();
+    require(stream.iq_count() == 3, "Continue while silent");
+    c.onIQStatus();
+    clock_ms += 65000; c.loop();
+    require(stream.iq_count() == 3, "A new valid response cancels recovery");
+    c.active_ = false;
+    clock_ms += 300000; c.loop();
+    require(stream.iq_count() == 3, "No inactive recovery");
+    c.active_ = true; c.polling_rate_ = 5;
+    for (int i = 0; i < 3; ++i) {
+        c.next_poll = clock_ms;
+        c.loop();
+        require(stream.iq_count() == 4 + i && stream.sent.back()[1] == 0x37, "Single retry on collision");
+        clock_ms += 1000; c.loop();
+        require(stream.sent.back()[5] == 2, "Missing IQ cannot starve controller polls");
+        clock_ms += 4000;
+    }
+    c.polling_rate_ = 120; c.onIQStatus();
+    clock_ms += 359999; c.loop();
+    require(stream.iq_count() == 6, "Slow configurations allow at least three intervals");
+    clock_ms++; c.loop();
+    require(stream.iq_count() == 7, "Recovery must repeat after subsequent silence");
 #endif
 }
 void receive() {
@@ -512,6 +651,9 @@ int main(int argc, char **argv) {
         std::string name = argv[1];
         if (name == "startup") startup();
         else if (name == "retry") retry();
+        else if (name == "cadence") cadence();
+        else if (name == "diagnostics") diagnostics();
+        else if (name == "recovery") recovery();
         else if (name == "receive") receive();
         else throw std::runtime_error("Unknown test case");
     } catch (const std::exception &error) {
@@ -535,16 +677,17 @@ class PollingTests(unittest.TestCase):
         for component in ("iq2020", "iq2020-dev"):
             path = Path(cls.work.name) / (component + ".cpp")
             path.write_text(polling_harness(ROOT / "components" / component), encoding="utf-8")
-            for sensors in (True, False):
-                exe = path.with_name(component + ("-sensors" if sensors else "-no-sensors") + ".exe")
+            for variant in ("sensors", "no-sensors", "audio"):
+                exe = path.with_name(component + "-" + variant + ".exe")
                 if Path(compiler).stem.lower() == "cl":
                     command = [compiler, "/nologo", "/EHsc", "/std:c++17", str(path), "/Fe:" + str(exe)]
-                    if sensors:
-                        command.append("/DUSE_SENSOR")
                 else:
                     command = [compiler, "-std=c++17", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", str(path), "-o", str(exe)]
-                    if sensors:
-                        command.append("-DUSE_SENSOR")
+                define = "/D" if Path(compiler).stem.lower() == "cl" else "-D"
+                if variant == "sensors":
+                    command.append(define + "USE_SENSOR")
+                if variant == "audio":
+                    command.append(define + "USE_IQ2020_AUDIO")
                 result = subprocess.run(command, cwd=cls.work.name, capture_output=True, text=True)
                 if result.returncode:
                     raise RuntimeError(result.stdout + result.stderr)
@@ -552,6 +695,8 @@ class PollingTests(unittest.TestCase):
 
     def run_case(self, name):
         for executable in self.executables:
+            if executable.stem.endswith("-audio") and name != "cadence":
+                continue
             with self.subTest(configuration=executable.name):
                 result = subprocess.run([str(executable), name], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -561,6 +706,15 @@ class PollingTests(unittest.TestCase):
 
     def test_unanswered_iq_retries_without_starving_general_polling(self):
         self.run_case("retry")
+
+    def test_configured_poll_rate_after_audio_or_lights_only(self):
+        self.run_case("cadence")
+
+    def test_independent_response_ages_health_and_rollover(self):
+        self.run_case("diagnostics")
+
+    def test_recover_after_iq_silence_without_starving_general_polls(self):
+        self.run_case("recovery")
 
     def test_batched_and_fragmented_receive_compaction(self):
         self.run_case("receive")

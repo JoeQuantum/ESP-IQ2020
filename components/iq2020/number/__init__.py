@@ -25,6 +25,8 @@ CONFIG_SCHEMA = number.number_schema(IQ2020Number).extend({
 
 async def to_code(config):
     cg.add_define("USE_IQ2020_NUMBER")
+    if config[CONF_NUMBER_DATAPOINT] <= 4:
+        cg.add_define("USE_IQ2020_AUDIO")
     server = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(server, config)
     await number.register_number(server, config, min_value=0, max_value=3, step=1)

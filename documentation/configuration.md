@@ -731,8 +731,45 @@ a newer target. There are at most two further readback-driven delta attempts and
 15-second overall request deadline. Invalid targets and requests while inactive are rejected; disabling active
 mode discards queued commands so reenabling it does not replay old user actions.
 
-The relay's TCP connection sensor describes relay clients, not spa-bus health.
-IQ response receipt is not an IQ sample timestamp. Automatic freshness alarms,
-module-absence timeouts and chemistry invalidation remain unimplemented pending
-controller-specific traffic evidence. No default silence interval is advertised
-as proof of a sensor fault.
+## Communication diagnostics
+
+Add the fields you want to your existing IQ2020 platform entries. The five
+diagnostics are optional and work in passive mode. The existing `connected`
+sensor reports TCP relay clients.
+
+```yaml
+sensor:
+  - platform: iq2020
+    controller_response_age:
+      name: Spa Controller Response Age
+    iq_response_age:
+      name: FreshWater IQ Response Age
+    checksum_errors:
+      name: Spa Bus Checksum Errors
+
+binary_sensor:
+  - platform: iq2020
+    controller_connected:
+      name: Spa Controller Connected
+    iq_connected:
+      name: FreshWater IQ Connected
+```
+
+The component checks these diagnostics every five seconds. Ages remain unknown
+until the first valid reply, then show whole seconds since the last reply.
+They saturate after about 49.7 days of silence. Each connection indicator stays
+off until its first reply and turns off again after the interval below.
+
+| Indicator | Reply that refreshes it | Silence interval |
+| --- | --- | --- |
+| `controller_connected` | Controller status `02 55` or `02 56` | Three polling intervals (195 seconds by default) |
+| `iq_connected` | FreshWater IQ status `23 D1` | Five minutes or three polling intervals, whichever is longer |
+
+`checksum_errors` counts complete frames rejected for an invalid checksum since
+boot. Incomplete frames and stray bytes do not count. A rejected frame cannot
+refresh either indicator.
+
+A valid IQ response can repeat an earlier reading, including zero. Its age
+measures bus activity. The time of the physical water sample remains unknown.
+Silence leaves the last readings intact. See [FreshWater IQ polling](debugging.md#freshwater-iq-polling)
+for recovery behavior.

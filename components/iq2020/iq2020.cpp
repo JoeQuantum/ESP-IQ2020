@@ -192,7 +192,6 @@ void IQ2020Component::loop() {
 		pending_temp_retry = 0;
 	}
 
-	// Check if it's time to poll for state. We poll each 10 seconds, but add 50 seconds if we get status.
 	if ((connectionKit != 1) && ((connectionKit + 65000) < now)) { // If the connection kit is install, we don't poll
 		ESP_LOGD(TAG, "Spa Connection Kit Removed");
 #ifdef USE_BINARY_SENSOR
@@ -201,18 +200,18 @@ void IQ2020Component::loop() {
 		connectionKit = 1;
 	}
 	if (this->trigger_poll_pin_ != nullptr) {
-		// Check if pin goes high, if it does then lets log something... for now...
 		bool pinState = this->trigger_poll_pin_->digital_read();
 		// Grace period if the event hasnt fired in the last second
 		if (pinState && (now - last_pin_check_time >= 1000)) {
 			ESP_LOGD(TAG, "Trigger Pin High, issuing poll.");
-			last_pin_check_time = now; // Update the last check time
-			pollState();
+			last_pin_check_time = now;
+			next_poll = now;
 		}
 	}
 
-	bool iq_retry_due = active_ && (got_iq_data == 3) && ((now - last_iq_poll) >= (this->polling_rate_ * 1000UL));
-	if ((next_poll < now) || iq_retry_due) { next_poll = now + 5000; pollState(); }
+	// Arbitrate timer and pin requests together so neither can overlap an IQ retry.
+	updateCommunication(now);
+	if ((int32_t)(now - next_poll) >= 0) { next_poll = now + 5000; pollState(); }
 }
 
 void IQ2020Component::dump_config() {
@@ -232,9 +231,14 @@ void IQ2020Component::dump_config() {
 	ESP_LOGCONFIG(TAG, "  Polling Rate: %d", this->polling_rate_);
 #ifdef USE_BINARY_SENSOR
 	LOG_BINARY_SENSOR("  ", "Connected:", this->connected_sensor_);
+	LOG_BINARY_SENSOR("  ", "Controller connected:", this->controller_connected_sensor_);
+	LOG_BINARY_SENSOR("  ", "IQ connected:", this->iq_connected_sensor_);
 #endif
 #ifdef USE_SENSOR
 	LOG_SENSOR("  ", "Connection count:", this->connection_count_sensor_);
+	LOG_SENSOR("  ", "Controller response age:", this->controller_response_age_sensor_);
+	LOG_SENSOR("  ", "IQ response age:", this->iq_response_age_sensor_);
+	LOG_SENSOR("  ", "Checksum errors:", this->checksum_errors_sensor_);
 #endif
 }
 
@@ -405,7 +409,11 @@ int IQ2020Component::processIQ2020Command() {
 	if (processingBufferLen < cmdlen) return 0; // Need more data
 	unsigned char checksum = 0; // Compute the checksum
 	for (int i = 1; i < (cmdlen - 1); i++) { checksum += processingBuffer[i]; }
-	if (processingBuffer[cmdlen - 1] != (checksum ^ 0xFF)) { ESP_LOGD(TAG, "Invalid checksum. Got 0x%02x, expected 0x%02x.", processingBuffer[cmdlen - 1], (checksum ^ 0xFF)); return nextPossiblePacket(); }
+	if (processingBuffer[cmdlen - 1] != (checksum ^ 0xFF)) {
+		checksum_errors_++;
+		ESP_LOGD(TAG, "Invalid checksum. Got 0x%02x, expected 0x%02x.", processingBuffer[cmdlen - 1], (checksum ^ 0xFF));
+		return nextPossiblePacket();
+	}
 	//ESP_LOGD(TAG, "IQ2020 data, dst:%02x src:%02x op:%02x datalen:%d", processingBuffer[1], processingBuffer[2], processingBuffer[4], processingBuffer[3]);
 
 	// Spa Connection Kit -> IQ2020 Request
@@ -534,7 +542,7 @@ int IQ2020Component::processIQ2020Command() {
 	// Freshwater IQ Response
 	if ((processingBuffer[2] == 0x37) && (processingBuffer[4] == 0x80) && (cmdlen == 36) && (processingBuffer[5] == 0x23) && (processingBuffer[6] == 0xD1)) {
 		// This is a status command from Freshwater IQ
-		if (got_iq_data < 5) { got_iq_data = 5; pollState(); }
+		onIQStatus();
 		int iq_va = readCounterEx(processingBuffer, 7);  // Unknown raw field; nonzero values have been reported
 		int iq_vb = readCounterEx(processingBuffer, 11); // Unknown raw field; nonzero values have been reported
 		int iq_vc = readCounterEx(processingBuffer, 15); // Unknown value
@@ -938,11 +946,7 @@ int IQ2020Component::processIQ2020Command() {
 
 		if (((cmdlen == 140) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x56)) || ((cmdlen == 123) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x55))) {
 			// This is the main status data (jets, temperature)
-#ifdef USE_IQ2020_SELECT
-			if ((!versionstr.empty() || version_polling_done) && ((select_state[SELECT_AUDIO_SOURCE] != NOT_SET) || (got_audio_data > 3))) { next_poll = ::millis() + (this->polling_rate_ * 1000); } // Next poll
-#else
-			if (!versionstr.empty() || version_polling_done) { next_poll = ::millis() + (this->polling_rate_ * 1000); } // Next poll
-#endif
+			onControllerStatus();
 
 			// Poll the coolzone heat pump right after our own status poll. When the official Spa Connection
 			// Kit is present (connectionKit > 1) it already polls the coolzone, so we stay silent and just
@@ -1664,6 +1668,76 @@ void IQ2020Component::setCoolzoneMode(int mode) {
 	next_poll = ::millis() + 100; // Poll soon to confirm the new state
 }
 
+void IQ2020Component::onControllerStatus() {
+	uint32_t now = ::millis();
+	controller_response_.record(now);
+	if (versionstr.empty() && !version_polling_done) return;
+#ifdef USE_IQ2020_AUDIO
+	// Discovery ends on a reply or after the third attempt, even without a module.
+	if (got_audio_data < 3) return;
+#endif
+#ifdef USE_SENSOR
+	// Regular connection-kit traffic must not postpone initial IQ discovery.
+	if (!iq_response_.seen && iq_attempts_ < 3 && iqConfigured()) return;
+#endif
+	next_poll = now + polling_rate_ * 1000UL;
+}
+
+void IQ2020Component::onIQStatus() {
+	bool resume_startup = !iq_response_.seen && iq_attempts_ != 0;
+	iq_response_.record(::millis());
+	if (resume_startup) pollState();
+}
+
+#ifdef USE_SENSOR
+bool IQ2020Component::iqConfigured() const {
+	return iq_va_sensor_ || iq_vb_sensor_ || iq_vc_sensor_ || iq_orp_sensor_ ||
+		iq_chlorine_sensor_ || iq_ph_sensor_ || iq_hoursleft_sensor_;
+}
+
+void IQ2020Component::pollIQ(uint32_t now) {
+	last_iq_poll = now;
+	ESP_LOGD(TAG, "Poll Freshwater IQ");
+	unsigned char cmd[] = { 0x23, 0xD1, 0x00 };
+	sendIQ2020Command(0x37, 0x1F, 0x40, cmd, sizeof(cmd));
+}
+#endif
+
+void IQ2020Component::updateCommunication(uint32_t now) {
+	controller_response_.update(now);
+	iq_response_.update(now);
+#if defined(USE_SENSOR) || defined(USE_BINARY_SENSOR)
+	const uint32_t controller_timeout = 3UL * polling_rate_ * 1000;
+	const uint32_t iq_timeout = std::max<uint32_t>(300000, controller_timeout);
+
+#ifdef USE_SENSOR
+	// Discovery retries and recovery run independently of the controller schedule.
+	bool retry = iq_response_.seen ? !iq_response_.recent(iq_timeout) : iq_attempts_ == 3;
+	if (active_ && retry && (now - last_iq_poll >= polling_rate_ * 1000UL) && iqConfigured()) {
+		pollIQ(now);
+		// IQ replies immediately. Leave bus time for it, but keep a due general
+		// poll ahead of the next retry even at the minimum five-second interval.
+		if ((int32_t)(next_poll - now) < 1000) next_poll = now + 1000;
+	}
+#endif
+
+	if (now - last_diagnostics_ < 5000) return;
+	last_diagnostics_ = now;
+#ifdef USE_BINARY_SENSOR
+	if (controller_connected_sensor_) controller_connected_sensor_->publish_state(controller_response_.recent(controller_timeout));
+	if (iq_connected_sensor_) iq_connected_sensor_->publish_state(iq_response_.recent(iq_timeout));
+#endif
+#ifdef USE_SENSOR
+	if (controller_response_age_sensor_ && controller_response_.seen)
+		controller_response_age_sensor_->publish_state(controller_response_.age_ms / 1000);
+	if (iq_response_age_sensor_ && iq_response_.seen)
+		iq_response_age_sensor_->publish_state(iq_response_.age_ms / 1000);
+	if (checksum_errors_sensor_ && checksum_errors_sensor_->state != checksum_errors_)
+		checksum_errors_sensor_->publish_state(checksum_errors_);
+#endif
+#endif
+}
+
 void IQ2020Component::pollState() {
 	if (!active_) return;
 
@@ -1692,30 +1766,20 @@ void IQ2020Component::pollState() {
 #endif
 	}
 
-#ifdef USE_IQ2020_SELECT
-	// If we don't have the audio status, fetch it now.
-	if ((got_audio_data < 3) && (select_state[SELECT_AUDIO_SOURCE] == NOT_SET || switch_state[SWITCH_AUDIO_POWER] == NOT_SET)) {
+#ifdef USE_IQ2020_AUDIO
+	if (got_audio_data < 3) {
 		ESP_LOGD(TAG, "Poll Audio");
 		got_audio_data++;
 		unsigned char cmd[] = { 0x19, 0x01 };
-		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Get audio status
+		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
 		return;
 	}
 #endif
 
 #ifdef USE_SENSOR
-	if ((got_iq_data < 5) &&
-		(this->iq_va_sensor_ || this->iq_vb_sensor_ || this->iq_vc_sensor_ || this->iq_orp_sensor_ ||
-		 this->iq_chlorine_sensor_ || this->iq_ph_sensor_ || this->iq_hoursleft_sensor_) &&
-		((got_iq_data < 3) || ((::millis() - last_iq_poll) >= (this->polling_rate_ * 1000UL)))) {
-		if (got_iq_data == 3) { ESP_LOGW(TAG, "Freshwater IQ not responding, retrying"); }
-		ESP_LOGD(TAG, "Poll Freshwater IQ");
-		if (got_iq_data < 3) { got_iq_data++; }
-		last_iq_poll = ::millis();
-		// Get Freshwater IQ status. No command can be sent after this one since this module will
-		// respond right away even of more data is being sent.
-		unsigned char cmd[] = { 0x23, 0xD1, 0x00 };
-		sendIQ2020Command(0x37, 0x1F, 0x40, cmd, sizeof(cmd));
+	if (!iq_response_.seen && iq_attempts_ < 3 && iqConfigured()) {
+		iq_attempts_++;
+		pollIQ(::millis());
 		return;
 	}
 #endif

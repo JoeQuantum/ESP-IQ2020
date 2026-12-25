@@ -13,11 +13,21 @@ CONF_SENSOR_SALT_BOOST = "salt_boost"
 CONF_SENSOR_SALT_CONFIRMED = "salt_level_confirmed"
 CONF_SENSOR_STATUS_STATE1 = "status_state1"
 CONF_SENSOR_STATUS_STATE2 = "status_state2"
+CONF_SENSOR_CONTROLLER_CONNECTED = "controller_connected"
+CONF_SENSOR_IQ_CONNECTED = "iq_connected"
 CONF_IQ2020_SERVER = "iq2020_server"
 
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_IQ2020_SERVER): cv.use_id(IQ2020Component),
+        cv.Optional(CONF_SENSOR_CONTROLLER_CONNECTED): binary_sensor.binary_sensor_schema(
+            device_class=DEVICE_CLASS_CONNECTIVITY,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional(CONF_SENSOR_IQ_CONNECTED): binary_sensor.binary_sensor_schema(
+            device_class=DEVICE_CLASS_CONNECTIVITY,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
         cv.Optional(CONF_SENSOR_CONNECTED): binary_sensor.binary_sensor_schema(
             device_class=DEVICE_CLASS_CONNECTIVITY,
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -35,6 +45,14 @@ CONFIG_SCHEMA = cv.Schema(
 
 async def to_code(config):
     server = await cg.get_variable(config[CONF_IQ2020_SERVER])
+
+    if CONF_SENSOR_CONTROLLER_CONNECTED in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_SENSOR_CONTROLLER_CONNECTED])
+        cg.add(server.set_controller_connected_sensor(sens))
+
+    if CONF_SENSOR_IQ_CONNECTED in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_SENSOR_IQ_CONNECTED])
+        cg.add(server.set_iq_connected_sensor(sens))
 
     if CONF_SENSOR_CONNECTED in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_SENSOR_CONNECTED])

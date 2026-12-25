@@ -13,6 +13,21 @@ class ProtocolTests(NativeHarness):
     def test_invalid_checksum(self):
         self.assertEqual(self.success('rx', 'bad_checksum', self.packet), {'published': 0})
 
+    def test_only_valid_status_frames_refresh_bus_health(self):
+        def frame(length, command, source=1):
+            data = bytes([0x1c, 0x1f, source, length - 6, 0x80, 2, command]) + bytes(length - 8)
+            return data + bytes([(sum(data[1:]) & 255) ^ 255])
+
+        iq = bytes.fromhex(self.packet)
+        for response in (frame(140, 0x56), frame(123, 0x55)):
+            self.assertEqual(self.success('rx', 'health', response.hex()), dict(controller=1, iq=0, errors=0))
+            corrupt = response[:-1] + bytes([response[-1] ^ 1])
+            self.assertEqual(self.success('rx', 'health', (corrupt + iq).hex()), dict(controller=0, iq=1, errors=1))
+        for other in (frame(123, 0x56), frame(140, 0x56, 3), iq[:-1]):
+            self.assertEqual(self.success('rx', 'health', other.hex()), dict(controller=0, iq=0, errors=0))
+        corrupt = iq[:-1] + bytes([iq[-1] ^ 1])
+        self.assertEqual(self.success('rx', 'health', corrupt.hex()), dict(controller=0, iq=0, errors=1))
+
     def test_twenty_byte_audio_fields(self):
         for field in ['title', 'artist']:
             self.assertEqual(self.success('audio', field, '20'), {'bytes': 22})

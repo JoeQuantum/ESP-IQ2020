@@ -58,8 +58,8 @@ public:
   int audio_module_address=0x33,salt_module_address=0x29,ace_status=0;
   int select_pending[SELECTCOUNT],select_state[SELECTCOUNT];
   int lights_cycle_on[4]{}, lights_color_raw[4]{1,1,1,1}, lights_cycle_request[4]{}, lights_cycle_frozen[4]{};
-  unsigned long last_iq_poll=0, polling_rate_=65;
-  int got_iq_data=0, salt_power=3, salt_content=0;
+  void updateCommunication(uint32_t) {}
+  int salt_power=3, salt_content=0;
   bool freshwater_emulation_=false;
   BinarySensor boost;
   BinarySensor *salt_boost_sensor_=&boost, *connectionkit_sensor_=nullptr;
