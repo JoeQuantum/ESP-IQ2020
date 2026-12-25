@@ -27,10 +27,11 @@ def harness(component):
     lights_end = source.index("#endif", lights_start)
     filters_start = source.index('ESP_LOGD(TAG, "Changed Current Temp:')
     filters_start = source.index("\n\t\t\t}", filters_start) + len("\n\t\t\t}")
-    filters_end = source.index("\n\t\t\tif (pending_temp != NOT_SET)", filters_start)
+    filters_end = source.index("\n\t\t\treconcileTemperature();", filters_start)
     defines = "\n".join(re.findall(r"^#define .+$", header, flags=re.M))
     code = r'''
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -67,7 +68,10 @@ public:
     int lights_cycle_request[4] = {}, lights_cycle_frozen[4] = {};
     unsigned char processingBuffer[256] = {};
     unsigned long next_poll = 0, next_retry = 0;
-    int next_retry_count = 0, cmdlen = 140, ace_status = 0;
+    int cmdlen = 140, ace_status = 0;
+    bool active_ = true;
+    uint8_t select_retry[SELECTCOUNT] = {}, number_retry[NUMBERCOUNT] = {};
+    unsigned long select_deadline[SELECTCOUNT] = {}, number_deadline[NUMBERCOUNT] = {};
     unsigned char audio_module_address = 0x33, salt_module_address = 0x29;
     std::vector<std::vector<unsigned char>> sent;
     size_t processed = 0;
@@ -81,10 +85,10 @@ public:
         sent.emplace_back(data,data+len);
     }
     void setSwitchState(unsigned int id, int value) { switch_state[id] = value; }
-    void selectAction(unsigned int,int);
+    void selectAction(unsigned int,int,bool=false);
     void setSelectState(unsigned int,int);
 #ifdef USE_IQ2020_NUMBER
-    void numberAction(unsigned int,int);
+    void numberAction(unsigned int,int,bool=false);
     void setNumberState(unsigned int,int);
 #endif
     void status();
@@ -117,6 +121,7 @@ public:
     for name in ("selectAction", "setSelectState"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
     code += "#ifdef USE_IQ2020_NUMBER\n"
+    code += method(source, "bool validNumberValue(") + "\n"
     for name in ("numberAction", "setNumberState"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
     code += "#endif\n"
@@ -231,6 +236,17 @@ void frozenPanel() {
                 "Selecting a solid color must stop a running cycle before restoring its base color");
     }
 }
+void colorSteps() {
+    IQ2020Component c;
+    c.status();
+    c.selectAction(1,7);
+    c.settle();
+    require(c.select_state[1]==7 && c.select_pending[1]==NOT_SET,"All six color steps must complete");
+    c.sent.clear();
+    c.selectAction(1,8);
+    for (int i=0;i<12;i++) c.status(); // Drop all commands.
+    require(c.sent.size()==4 && c.select_pending[1]==NOT_SET,"A stalled cycle must stop retrying");
+}
 void filters() {
     IQ2020Component c;
     c.processingBuffer[123]=44;
@@ -258,7 +274,8 @@ int main(int argc,char** argv) {
     try {
         require(argc==2,"Expected test case");
         std::string name=argv[1];
-        if (name=="cycle-off") cycleOff();
+        if (name=="color-steps") colorSteps();
+        else if (name=="cycle-off") cycleOff();
         else if (name=="speed-only") speedOnly();
         else if (name=="layouts") layouts();
         else if (name=="frozen-panel") frozenPanel();
@@ -315,6 +332,9 @@ class ControlTests(unittest.TestCase):
 
     def test_seven_eight_and_nine_option_compatibility(self):
         self.run_case("layouts")
+
+    def test_color_steps_and_stalled_cycle(self):
+        self.run_case("color-steps")
 
     def test_panel_colors_clear_frozen_state(self):
         self.run_case("frozen-panel")
@@ -377,7 +397,10 @@ public:
     int delay_start_ = 30, version_poll_count = 0, got_iq_data = 0, polling_rate_ = 65;
     unsigned long activate_at_ = 0, next_poll = 0, next_retry = 0, last_iq_poll = 0;
     unsigned long connectionKit = 1, last_pin_check_time = 0;
-    int next_retry_count = 0, switch_pending[SWITCHCOUNT];
+    int switch_pending[SWITCHCOUNT], switch_state[SWITCHCOUNT] = {};
+    uint8_t switch_retry[SWITCHCOUNT] = {};
+    int pending_temp = NOT_SET, pending_temp_cmd = NOT_SET, pending_temp_retry = 0;
+    unsigned long temp_command_deadline_ = 0;
     std::string versionstr;
     unsigned char outboundBuffer[IQ2020OUTBUFLEN] = {}, processingBuffer[IQ202BUFLEN] = {};
     int processingBufferLen = 0;
@@ -392,7 +415,7 @@ public:
     void cleanup() {}
     void setSwitchState(int, bool) {}
     void set_active(bool value) { active_ = value; }
-    void switchAction(int, int) {}
+    void switchAction(int, int, bool) {}
     void loop();
     void pollState();
     void sendIQ2020Command(unsigned char, unsigned char, unsigned char, unsigned char*, int);
