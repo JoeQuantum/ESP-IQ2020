@@ -9,6 +9,9 @@ from esphome import config_validation as cv
 from esphome.core import CORE
 
 
+DATAPOINT_LIMITS = {'number': 12, 'switch': 11, 'select': 5, 'fan': 2, 'text': 1, 'button': 3}
+
+
 class ControlsSchemaTests(unittest.TestCase):
     def schema(self, platform):
         CORE.reset()
@@ -23,13 +26,13 @@ class ControlsSchemaTests(unittest.TestCase):
         return result
 
     def test_supported_datapoint_boundaries(self):
-        for platform, maximum in [('number', 12), ('switch', 11), ('select', 5), ('fan', 2), ('text', 1), ('button', 2)]:
+        for platform, maximum in DATAPOINT_LIMITS.items():
             for value in [0, maximum]:
                 with self.subTest(platform=platform, value=value):
                     self.schema(platform)(self.config(platform, value))
 
     def test_invalid_datapoints_fail_at_the_field(self):
-        for platform, maximum in [('number', 12), ('switch', 11), ('select', 5), ('fan', 2), ('text', 1), ('button', 2)]:
+        for platform, maximum in DATAPOINT_LIMITS.items():
             for value in [-1, maximum + 1, 999]:
                 with self.subTest(platform=platform, value=value):
                     with self.assertRaisesRegex(cv.Invalid, 'datapoint'):

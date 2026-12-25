@@ -46,7 +46,9 @@ def configs():
                      {'platform': 'iq2020', 'name': 'Cycle speed', 'datapoint': 5}],
                  'text_sensor': [{'platform': 'iq2020', 'versionstr': {'name': 'Version'}, 'salt_module_status': {'name': 'Salt status'}}],
                  'text': [{'platform': 'iq2020', 'name': 'Song', 'datapoint': 0, 'mode': 'text'}],
-                 'button': [{'platform': 'iq2020', 'name': 'Confirm test', 'datapoint': 2}],
+                 'button': [{'platform': 'iq2020', 'name': 'Confirm test', 'datapoint': 2},
+                            {'platform': 'iq2020', 'name': 'Reboot Controller', 'datapoint': 3,
+                             'entity_category': 'config', 'disabled_by_default': True}],
                  'binary_sensor': [{'platform': 'iq2020', 'salt_level_confirmed': {'name': 'Confirmed'}}]},
     }
 

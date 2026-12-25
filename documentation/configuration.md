@@ -212,6 +212,13 @@ button:
   - platform: iq2020
     name: Confirm Salt Level
     datapoint: 2
+  - platform: iq2020
+    # Reboots the hot tub controller (system reset, command 0273).
+    # Can be used to leave service mode.
+    name: Reboot Controller
+    entity_category: config
+    disabled_by_default: true
+    datapoint: 3
     
 binary_sensor:    
   - platform: status
@@ -648,10 +655,15 @@ text_sensor:
 ## Validated controls and optional platforms
 
 The platform datapoint ranges are: number 0–12, switch 0–11, select 0–5,
-text 0–1, button 0–2, and fan **0–2** (Jets 1–3). Fans support one or two speeds.
+text 0–1, button 0–3, and fan **0–2** (Jets 1–3). Fans support one or two speeds.
 Fan datapoint 3 is rejected: the former arithmetic route aliases salt boost and
 is not a supported fourth-jet command. Configure only jets present on the spa;
 accepting a datapoint does not establish hardware support on every model.
+
+Button datapoint 3 sends the IQ2020 system reset command once. It restarts the
+spa controller, while ESPHome continues running. Omit this optional button
+unless you need it. The example keeps the entity disabled in Home Assistant
+until you enable it manually. Passive mode prevents transmission.
 
 On supporting boards, numbers 11 and 12 set filter lengths in 30-minute steps
 from 0 to 360 minutes. Writing either requires a known companion length. Switch

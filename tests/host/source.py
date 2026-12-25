@@ -33,7 +33,7 @@ def generate(kind, component=COMPONENT):
     if kind == 'controls':
         methods = [block(source, 'bool validNumberValue(')]
         methods += [block(source, f'void IQ2020Component::{name}(') for name in
-                   ['numberAction', 'setNumberState', 'loop', 'sendIQ2020Command', 'switchAction', 'setSwitchState',
+                   ['buttonAction', 'numberAction', 'setNumberState', 'loop', 'sendIQ2020Command', 'switchAction', 'setSwitchState',
                     'selectAction', 'setSelectState', 'setTempAction', 'sendPendingTemperature', 'reconcileTemperature']]
         methods.append(block((COMPONENT / 'iq2020.h').read_text(), 'void set_active(').replace('void set_active(', 'void IQ2020Component::set_active('))
         methods += [block((COMPONENT / 'number/iq2020_number.cpp').read_text(), 'void IQ2020Number::control('),

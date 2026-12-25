@@ -77,6 +77,7 @@ public:
   IQ2020Component(){std::fill_n(number_pending,NUMBERCOUNT,NOT_SET);std::fill_n(number_state,NUMBERCOUNT,NOT_SET);std::fill_n(switch_pending,SWITCHCOUNT,NOT_SET);std::fill_n(select_pending,SELECTCOUNT,NOT_SET);std::fill_n(select_state,SELECTCOUNT,NOT_SET);}
   void accept(){} void read(){} void flush(){} void write(){} void cleanup(){} void pollState(){}
   void set_active(bool); int climateActionCode(){return 0;}
+  void buttonAction(unsigned int);
   void setSwitchState(unsigned int,int);
   void numberAction(unsigned int,int,bool=false); void setNumberState(unsigned int,int); void loop();
   void switchAction(unsigned int,int,bool=false); void setTempAction(float); void acknowledgeTemperature();
@@ -132,6 +133,12 @@ int main(int argc,char**argv){
     n.number_id=NUMBER_FILTER2_LENGTH;
     n.control(150);
   }
+  else if(mode=="reboot" || mode=="reboot_inactive") {
+    c.active_=mode=="reboot";
+    c.buttonAction(3);
+    for(int i=0;i<4;i++){fake_millis+=201;c.loop();}
+  }
+  else if(mode=="invalid_button") c.buttonAction(4);
   else if(mode=="normal") n.control(4);
   else if(mode=="retry") {n.control(4);for(int i=0;i<3;i++){fake_millis+=201;c.loop();}}
   else if(mode=="pending") {n.control(4);n.publish_state(4);c.setNumberState(NUMBER_SALT_POWER,3);}

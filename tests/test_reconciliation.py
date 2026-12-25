@@ -4,6 +4,16 @@ from host.support import NativeHarness
 class ControlsTests(NativeHarness):
     kinds = ['controls', 'select', 'poll']
 
+    def test_controller_reboot_sends_one_documented_frame(self):
+        result = self.success('controls', 'reboot')
+        self.assertEqual(result['packets'], 1)
+        self.assertEqual(bytes(result['wire']), bytes.fromhex('1c 01 1f 05 40 02 73 34 87 e5 85'))
+
+    def test_inactive_or_unknown_button_sends_nothing(self):
+        for case in ('reboot_inactive', 'invalid_button'):
+            with self.subTest(case=case):
+                self.assertEqual(self.success('controls', case)['packets'], 0)
+
     def test_output_packet_and_checksum(self):
         wire = self.results['normal']['wire']
         self.assertEqual(wire[1:5], [0x29, 1, 15, 0x40])
