@@ -133,6 +133,9 @@ class ControlsTests(NativeHarness):
         self.assertEqual((retry['packets'],retry['pending_temp']),(3,-127))
         self.assertEqual(self.success('controls','temperature_rejected')['packets'],0)
 
+    def test_climate_minimum_matches_accepted_targets_with_and_without_coolzone(self):
+        self.success('controls', 'temperature_limits')
+
     def test_temperature_units_and_negative_delta(self):
         self.assertEqual(self.success('controls','temperature_negative')['wire'][8],255)
         self.assertEqual(self.success('controls','temperature_celsius')['wire'][8],1)

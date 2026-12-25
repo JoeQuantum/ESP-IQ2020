@@ -2,6 +2,8 @@
 import importlib
 from pathlib import Path
 import sys
+import subprocess
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'components'))
@@ -24,19 +26,61 @@ class MetadataSchemaTests(unittest.TestCase):
 
     def test_communication_diagnostics(self):
         ages = ['controller_response_age', 'iq_response_age']
-        config = self.schema('sensor')({key: {'name': key} for key in ages + ['checksum_errors']})
+        counters = ['checksum_errors', 'controller_timeouts', 'iq_recovery_attempts', 'iq_recoveries']
+        config = self.schema('sensor')({key: {'name': key} for key in ages + counters})
         for key in ages:
             self.assertEqual(config[key]['unit_of_measurement'], 's')
             self.assertEqual(config[key]['device_class'], 'duration')
             self.assertEqual(config[key]['state_class'], 'measurement')
             self.assertEqual(config[key]['entity_category'], 'diagnostic')
-        self.assertEqual(config['checksum_errors']['state_class'], 'total_increasing')
-        self.assertEqual(config['checksum_errors']['entity_category'], 'diagnostic')
+        for key in counters:
+            self.assertEqual(config[key]['state_class'], 'total_increasing')
+            self.assertEqual(config[key]['entity_category'], 'diagnostic')
+            self.assertEqual(config[key]['accuracy_decimals'], 0)
         health = ['controller_connected', 'iq_connected']
         config = self.schema('binary_sensor')({key: {'name': key} for key in health})
         for key in health:
             self.assertEqual(config[key]['device_class'], 'connectivity')
             self.assertEqual(config[key]['entity_category'], 'diagnostic')
+
+    def test_diagnostic_update_interval(self):
+        CORE.reset()
+        schema = importlib.import_module('iq2020').CONFIG_SCHEMA
+        field = 'diagnostic_update_interval'
+        self.assertEqual(schema({})[field].total_milliseconds, 5000)
+        for value, ms in [('1s', 1000), ('30s', 30000), ('1min', 60000), ('24h', 86400000)]:
+            with self.subTest(value=value):
+                self.assertEqual(schema({field: value})[field].total_milliseconds, ms)
+        for invalid in ['0s', '999ms', '-1s', '25h', 'never']:
+            with self.subTest(value=invalid):
+                with self.assertRaises(cv.Invalid):
+                    schema({field: invalid})
+
+    def test_firmware_revision_is_independent_of_controller_version(self):
+        config = self.schema('text_sensor')({'firmware_revision': {'name': 'Firmware revision'}})
+        self.assertEqual(config['firmware_revision']['entity_category'], 'diagnostic')
+        self.assertNotIn('versionstr', config)
+
+    def test_revision_uses_component_checkout_and_handles_local_copies(self):
+        revision = importlib.import_module('iq2020.text_sensor').component_revision
+        with tempfile.TemporaryDirectory() as work:
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=work, text=True).strip()
+
+            component = Path(work) / 'components' / 'iq2020'
+            component.mkdir(parents=True)
+            source = component / 'iq2020.cpp'
+            source.write_text('// original')
+            self.assertEqual(revision(component), 'unknown')
+            git('init', '--quiet')
+            self.assertEqual(revision(component), 'unknown')
+            git('add', 'components')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+            sha = git('rev-parse', 'HEAD')[:12]
+            self.assertEqual(revision(component), sha)
+            source.write_text('// modified')
+            self.assertEqual(revision(component), sha + '-dirty')
 
     def test_duration_metadata_preserves_values(self):
         fields = {'iq_hoursleft': 'h', 'salt_cartridge_age_days': 'd', 'salt_days_since_manual_test': 'd', 'salt_generation_hours': 'h'}

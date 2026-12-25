@@ -239,6 +239,9 @@ void IQ2020Component::dump_config() {
 	LOG_SENSOR("  ", "Controller response age:", this->controller_response_age_sensor_);
 	LOG_SENSOR("  ", "IQ response age:", this->iq_response_age_sensor_);
 	LOG_SENSOR("  ", "Checksum errors:", this->checksum_errors_sensor_);
+	LOG_SENSOR("  ", "Controller timeouts:", this->controller_timeouts_sensor_);
+	LOG_SENSOR("  ", "IQ recovery attempts:", this->iq_recovery_attempts_sensor_);
+	LOG_SENSOR("  ", "IQ recoveries:", this->iq_recoveries_sensor_);
 #endif
 }
 
@@ -1547,7 +1550,7 @@ void IQ2020Component::buttonAction(unsigned int buttonid) {
 void IQ2020Component::setTempAction(float newtemp) {
 	if (!active_ || !std::isfinite(newtemp) || !std::isfinite(target_temp) || target_temp == NOT_SET) return;
 	const float requested = temp_celsius ? std::round(newtemp * 2) / 2 : std::round(esphome::celsius_to_fahrenheit(newtemp));
-	const float minimum = temp_celsius ? (coolzone_enabled_ ? 15.5f : 26.0f) : (coolzone_enabled_ ? 60.0f : 80.0f);
+	const float minimum = iq2020MinimumTemperature(temp_celsius, coolzone_enabled_);
 	if (requested < minimum || requested > (temp_celsius ? 40.0f : 104.0f)) return;
 	pending_temp = requested;
 	pending_temp_retry = 2;
@@ -1670,7 +1673,7 @@ void IQ2020Component::setCoolzoneMode(int mode) {
 
 void IQ2020Component::onControllerStatus() {
 	uint32_t now = ::millis();
-	controller_response_.record(now);
+	controller_response_.record(now, 3UL * polling_rate_ * 1000);
 	if (versionstr.empty() && !version_polling_done) return;
 #ifdef USE_IQ2020_AUDIO
 	// Discovery ends on a reply or after the third attempt, even without a module.
@@ -1686,6 +1689,10 @@ void IQ2020Component::onControllerStatus() {
 void IQ2020Component::onIQStatus() {
 	bool resume_startup = !iq_response_.seen && iq_attempts_ != 0;
 	iq_response_.record(::millis());
+	if (iq_recovery_pending_) {
+		iq_recoveries_++;
+		iq_recovery_pending_ = false;
+	}
 	if (resume_startup) pollState();
 }
 
@@ -1704,16 +1711,21 @@ void IQ2020Component::pollIQ(uint32_t now) {
 #endif
 
 void IQ2020Component::updateCommunication(uint32_t now) {
-	controller_response_.update(now);
-	iq_response_.update(now);
 #if defined(USE_SENSOR) || defined(USE_BINARY_SENSOR)
 	const uint32_t controller_timeout = 3UL * polling_rate_ * 1000;
+	controller_response_.update(now, controller_timeout);
+	iq_response_.update(now);
 	const uint32_t iq_timeout = std::max<uint32_t>(300000, controller_timeout);
 
 #ifdef USE_SENSOR
 	// Discovery retries and recovery run independently of the controller schedule.
 	bool retry = iq_response_.seen ? !iq_response_.recent(iq_timeout) : iq_attempts_ == 3;
 	if (active_ && retry && (now - last_iq_poll >= polling_rate_ * 1000UL) && iqConfigured()) {
+		// Only count probes after discovery. Multiple probes await one valid reply.
+		if (iq_response_.seen) {
+			iq_recovery_attempts_++;
+			iq_recovery_pending_ = true;
+		}
 		pollIQ(now);
 		// IQ replies immediately. Leave bus time for it, but keep a due general
 		// poll ahead of the next retry even at the minimum five-second interval.
@@ -1721,19 +1733,28 @@ void IQ2020Component::updateCommunication(uint32_t now) {
 	}
 #endif
 
-	if (now - last_diagnostics_ < 5000) return;
-	last_diagnostics_ = now;
 #ifdef USE_BINARY_SENSOR
-	if (controller_connected_sensor_) controller_connected_sensor_->publish_state(controller_response_.recent(controller_timeout));
-	if (iq_connected_sensor_) iq_connected_sensor_->publish_state(iq_response_.recent(iq_timeout));
+	// A slow numeric reporting interval must not delay connectivity changes.
+	if (now - last_health_check_ >= 5000) {
+		last_health_check_ = now;
+		if (controller_connected_sensor_) controller_connected_sensor_->publish_state(controller_response_.recent(controller_timeout));
+		if (iq_connected_sensor_) iq_connected_sensor_->publish_state(iq_response_.recent(iq_timeout));
+	}
 #endif
 #ifdef USE_SENSOR
+	if (now - last_diagnostics_ < diagnostic_update_interval_) return;
+	last_diagnostics_ = now;
 	if (controller_response_age_sensor_ && controller_response_.seen)
 		controller_response_age_sensor_->publish_state(controller_response_.age_ms / 1000);
 	if (iq_response_age_sensor_ && iq_response_.seen)
 		iq_response_age_sensor_->publish_state(iq_response_.age_ms / 1000);
-	if (checksum_errors_sensor_ && checksum_errors_sensor_->state != checksum_errors_)
-		checksum_errors_sensor_->publish_state(checksum_errors_);
+	auto publish_counter = [](auto *sensor, uint32_t value) {
+		if (sensor && sensor->state != value) sensor->publish_state(value);
+	};
+	publish_counter(checksum_errors_sensor_, checksum_errors_);
+	publish_counter(controller_timeouts_sensor_, controller_response_.timeouts);
+	publish_counter(iq_recovery_attempts_sensor_, iq_recovery_attempts_);
+	publish_counter(iq_recoveries_sensor_, iq_recoveries_);
 #endif
 #endif
 }

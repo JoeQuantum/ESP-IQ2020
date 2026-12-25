@@ -25,6 +25,9 @@ def configs():
         'controller_response_age': {'name': 'Controller response age'},
         'iq_response_age': {'name': 'IQ response age'},
         'checksum_errors': {'name': 'Checksum errors'},
+        'controller_timeouts': {'name': 'Controller timeouts'},
+        'iq_recovery_attempts': {'name': 'IQ recovery attempts'},
+        'iq_recoveries': {'name': 'IQ recoveries'},
     }
     health = {
         'controller_connected': {'name': 'Controller connected'},
@@ -40,14 +43,15 @@ def configs():
     return {
         'minimal': {},
         'chemistry': {'sensor': chemistry},
-        'text-only': {'text_sensor': [{'platform': 'iq2020', 'rtc_datetime': {'name': 'Clock'}, 'salt_module_status': {'name': 'Salt status'}}]},
+        'text-only': {'text_sensor': [{'platform': 'iq2020', 'firmware_revision': {'name': 'Firmware revision'}, 'rtc_datetime': {'name': 'Clock'}, 'salt_module_status': {'name': 'Salt status'}}]},
         'salt-sensor': {'sensor': [{'platform': 'iq2020', 'salt_power': {'name': 'Salt reported output'}, 'salt_cartridge_age_days': {'name': 'Cartridge age'}, 'salt_days_since_manual_test': {'name': 'Days since test'}, 'salt_generation_hours': {'name': 'Generation hours'}}]},
         'iq-ph-only': {'sensor': [{'platform': 'iq2020', 'iq_ph': {'name': 'pH'}}]},
         'controls': control,
         'lights-diagnostics': {'select': [{'platform': 'iq2020', 'name': 'Light color', 'datapoint': 1}],
                                'binary_sensor': [{'platform': 'iq2020', **health}]},
         'select-without-number': {'select': select},
-        'full': {**control, 'sensor': [{**chemistry[0], **diagnostics}],
+        'full': {**control, 'iq2020': {'uart_id': 'spa_bus', 'diagnostic_update_interval': '30s'},
+                 'sensor': [{**chemistry[0], **diagnostics}],
                  'number': control['number'] + [{'platform': 'iq2020', 'name': 'Filter 1', 'datapoint': 11}, {'platform': 'iq2020', 'name': 'Filter 2', 'datapoint': 12}],
                  'switch': control['switch'] + [{'platform': 'iq2020', 'name': 'Economy', 'datapoint': 11}],
                  'select': select + [
@@ -55,7 +59,7 @@ def configs():
                      {'platform': 'iq2020', 'name': 'Cycle colors', 'datapoint': 2},
                      {'platform': 'iq2020', 'name': 'Paused colors', 'datapoint': 3, 'options': ['Violet', 'Blue', 'Cyan', 'Green', 'White', 'Yellow', 'Red', 'Cycle', 'Cycle Off']},
                      {'platform': 'iq2020', 'name': 'Cycle speed', 'datapoint': 5}],
-                 'text_sensor': [{'platform': 'iq2020', 'versionstr': {'name': 'Version'}, 'salt_module_status': {'name': 'Salt status'}}],
+                 'text_sensor': [{'platform': 'iq2020', 'firmware_revision': {'name': 'Firmware revision'}, 'versionstr': {'name': 'Version'}, 'salt_module_status': {'name': 'Salt status'}}],
                  'text': [{'platform': 'iq2020', 'name': 'Song', 'datapoint': 0, 'mode': 'text'}],
                  'button': [{'platform': 'iq2020', 'name': 'Confirm test', 'datapoint': 2},
                             {'platform': 'iq2020', 'name': 'Reboot Controller', 'datapoint': 3,

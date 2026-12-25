@@ -725,6 +725,12 @@ pending state; it does not claim success. Relative light retries require status
 feedback. Stalled steps have a three-retry limit. Light requests expire after five seconds
 without settlement. No fresh status means no blind replay of light steps.
 
+The default climate control range matches the controller commands. With
+`celsius: false`, the range is 80–104 °F (60–104 °F with CoolZone). With
+`celsius: true`, it is 26–40 °C (15.5–40 °C with CoolZone). Match this setting
+to the controller display. A custom `visual` override can still change the
+range shown in Home Assistant.
+
 Temperature deltas wait for actual status readback before a queued target is sent.
 A bare ACK only requests an earlier poll, so duplicate/delayed ACKs cannot overwrite
 a newer target. There are at most two further readback-driven delta attempts and a
@@ -733,11 +739,14 @@ mode discards queued commands so reenabling it does not replay old user actions.
 
 ## Communication diagnostics
 
-Add the fields you want to your existing IQ2020 platform entries. The five
-diagnostics are optional and work in passive mode. The existing `connected`
-sensor reports TCP relay clients.
+Merge the fields you want into the existing IQ2020 entries. They are optional.
+The `connected` sensor still reports TCP relay clients. Adding diagnostics alone
+does not send any queries.
 
 ```yaml
+iq2020:
+  diagnostic_update_interval: 30s
+
 sensor:
   - platform: iq2020
     controller_response_age:
@@ -746,6 +755,17 @@ sensor:
       name: FreshWater IQ Response Age
     checksum_errors:
       name: Spa Bus Checksum Errors
+    controller_timeouts:
+      name: Spa Controller Timeouts
+    iq_recovery_attempts:
+      name: FreshWater IQ Recovery Attempts
+    iq_recoveries:
+      name: FreshWater IQ Recoveries
+
+text_sensor:
+  - platform: iq2020
+    firmware_revision:
+      name: IQ2020 Firmware Revision
 
 binary_sensor:
   - platform: iq2020
@@ -755,7 +775,13 @@ binary_sensor:
       name: FreshWater IQ Connected
 ```
 
-The component checks these diagnostics every five seconds. Ages remain unknown
+`diagnostic_update_interval` controls how often the component publishes response
+ages and checks the counters for changes. It accepts ESPHome durations from
+`1s` to `24h` and defaults to `5s`. A `30s` interval produces one sixth as many
+scheduled age updates. Connectivity indicators still update every five seconds.
+Polling, timeout detection and IQ recovery run independently of reporting.
+
+Ages remain unknown
 until the first valid reply, then show whole seconds since the last reply.
 They saturate after about 49.7 days of silence. Each connection indicator stays
 off until its first reply and turns off again after the interval below.
@@ -768,6 +794,25 @@ off until its first reply and turns off again after the interval below.
 `checksum_errors` counts complete frames rejected for an invalid checksum since
 boot. Incomplete frames and stray bytes do not count. A rejected frame cannot
 refresh either indicator.
+
+The three additional counters also reset on ESP restart. They publish only
+when changed, at the next diagnostic update.
+
+| Counter | What increments it |
+| --- | --- |
+| `controller_timeouts` | One per silence interval crossing after the first valid controller status. Another reply must arrive before a new outage can count. |
+| `iq_recovery_attempts` | Each IQ status query sent after a previously seen module goes silent. Initial discovery and its retries are excluded. |
+| `iq_recoveries` | The first valid IQ reply after one or more recovery queries. Further replies do not count until another query is sent. |
+
+On a spa that relies on periodic IQ queries, successful recoveries can occur
+during normal operation. A reply shows communication resumed. The protocol
+does not establish which request caused it.
+
+`firmware_revision` reports the first 12 characters of the IQ2020 component's
+Git commit at build time. Modified tracked component files add `-dirty`.
+When Git metadata is unavailable, the value is `unknown`. A cached checkout
+reports the commit used for that build, even if the branch has since advanced.
+Use `versionstr` for the spa controller's own firmware version.
 
 A valid IQ response can repeat an earlier reading, including zero. Its age
 measures bus activity. The time of the physical water sample remains unknown.

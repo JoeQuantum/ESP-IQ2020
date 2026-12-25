@@ -370,8 +370,8 @@ void *checked_memcpy(void *dst, const void *src, size_t size) {
 }
 #define memcpy checked_memcpy
 struct Sensor {
-    int state = -1;
-    void publish_state(int next) { state = next; }
+    int state = -1, publications = 0;
+    void publish_state(int next) { state = next; publications++; }
 };
 struct GPIO {
     void digital_write(bool) {}
@@ -396,7 +396,11 @@ public:
     Sensor *version_sensor_ = nullptr, *connectionkit_sensor_ = nullptr;
     Sensor *controller_connected_sensor_ = nullptr, *iq_connected_sensor_ = nullptr;
     Sensor *controller_response_age_sensor_ = nullptr, *iq_response_age_sensor_ = nullptr, *checksum_errors_sensor_ = nullptr;
+    Sensor *controller_timeouts_sensor_ = nullptr, *iq_recovery_attempts_sensor_ = nullptr, *iq_recoveries_sensor_ = nullptr;
     IQ2020Response controller_response_, iq_response_;
+    uint32_t diagnostic_update_interval_ = 5000, last_health_check_ = 0;
+    uint32_t iq_recovery_attempts_ = 0, iq_recoveries_ = 0;
+    bool iq_recovery_pending_ = false;
     uint32_t last_diagnostics_ = 0, checksum_errors_ = 0, last_iq_poll = 0;
     int got_audio_data = 0;
     int select_pending[SELECTCOUNT], select_state[SELECTCOUNT] = {};
@@ -511,6 +515,7 @@ void retry() {
     c.onIQStatus();
     clock_ms = 206000; c.next_poll = clock_ms; c.loop();
     require(stream.iq_count() == 5 && stream.sent.back()[5] == 2, "A received IQ response must stop retries");
+    require(c.iq_recovery_attempts_ == 0 && c.iq_recoveries_ == 0, "Discovery is not recovery");
     c.iq_response_ = {};
     c.polling_rate_ = 5;
     c.last_iq_poll = UINT32_MAX - 1000;
@@ -586,12 +591,67 @@ void diagnostics() {
     old.update(5000);
     require(!old.recent(300000), "A stale link cannot return after a clock cycle");
 }
+void counters() {
+#ifdef USE_SENSOR
+    Stream stream;
+    IQ2020Component c(&stream);
+    Sensor timeouts, attempts, recoveries, age, health;
+    c.controller_timeouts_sensor_ = &timeouts;
+    c.iq_recovery_attempts_sensor_ = &attempts;
+    c.iq_recoveries_sensor_ = &recoveries;
+    c.controller_response_age_sensor_ = &age;
+    c.controller_connected_sensor_ = &health;
+    c.diagnostic_update_interval_ = 60000;
+    clock_ms = 60000; c.loop();
+    require(timeouts.state == 0 && attempts.state == 0 && recoveries.state == 0, "Counters start at zero");
+    require(age.publications == 0 && stream.iq_count() == 0, "Counters alone cannot activate IQ discovery");
+    c.onControllerStatus();
+    clock_ms = 65000; c.loop();
+    require(health.state == 1 && age.publications == 0, "Connectivity independent of numeric interval");
+    clock_ms = 119999; c.loop();
+    require(age.publications == 0, "Numeric interval cannot fire early");
+    clock_ms = 120000; c.loop();
+    require(age.state == 60 && timeouts.publications == 1, "Publish age and suppress unchanged counters");
+    clock_ms = 255000; c.loop();
+    require(health.state == 0 && timeouts.state == 1, "Timeout counted at threshold");
+    clock_ms = 450000; c.loop();
+    require(timeouts.state == 1 && timeouts.publications == 2, "Prolonged silence counts once");
+    c.onControllerStatus();
+    clock_ms += 195000; c.onControllerStatus(); c.loop();
+    require(timeouts.state == 2, "Late reply before loop must not erase a timeout");
+    c.iq_ph_sensor_ = &age;
+    c.onIQStatus();
+    clock_ms += 300000; c.loop();
+    require(attempts.state == 1 && recoveries.state == 0, "Only count transmitted recovery probes");
+    clock_ms += 65000; c.loop();
+    require(attempts.state == 2 && recoveries.state == 0, "Each probe counts");
+    c.onIQStatus(); c.onIQStatus();
+    clock_ms += 60000; c.loop();
+    require(recoveries.state == 1 && attempts.state == 2, "Multiple replies settle one recovery");
+    c.active_ = false;
+    clock_ms += 300000; c.loop(); c.onIQStatus();
+    require(c.iq_recoveries_ == 1 && c.iq_recovery_attempts_ == 2, "Passive traffic cannot manufacture recoveries");
+
+    c.last_diagnostics_ = UINT32_MAX - 1000;
+    int before = age.publications;
+    clock_ms = c.last_diagnostics_ + 59999; c.loop();
+    require(age.publications == before, "Wrapped numeric interval fired early");
+    clock_ms++; c.loop();
+    require(age.publications == before + 1, "Wrapped numeric interval did not fire");
+    IQ2020Response wrapped;
+    wrapped.record(UINT32_MAX - 999);
+    wrapped.update(4000, 5000);
+    wrapped.update(8000, 5000);
+    require(wrapped.timeouts == 1, "Timeout must survive rollover");
+#endif
+}
 void recovery() {
 #ifdef USE_SENSOR
     Stream stream;
     Sensor sensor;
     IQ2020Component c(&stream);
     c.iq_ph_sensor_ = &sensor;
+    c.diagnostic_update_interval_ = 3600000;
     clock_ms = 1000; c.pollState(); c.onIQStatus();
     require(stream.iq_count() == 1 && stream.sent.back()[5] == 2, "Initial discovery resumes general polling");
     clock_ms = 300999; c.onControllerStatus(); c.loop();
@@ -653,6 +713,7 @@ int main(int argc, char **argv) {
         else if (name == "retry") retry();
         else if (name == "cadence") cadence();
         else if (name == "diagnostics") diagnostics();
+        else if (name == "counters") counters();
         else if (name == "recovery") recovery();
         else if (name == "receive") receive();
         else throw std::runtime_error("Unknown test case");
@@ -712,6 +773,9 @@ class PollingTests(unittest.TestCase):
 
     def test_independent_response_ages_health_and_rollover(self):
         self.run_case("diagnostics")
+
+    def test_recovery_counters_and_independent_diagnostic_interval(self):
+        self.run_case("counters")
 
     def test_recover_after_iq_silence_without_starving_general_polls(self):
         self.run_case("recovery")

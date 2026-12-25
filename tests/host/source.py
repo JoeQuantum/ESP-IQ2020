@@ -34,7 +34,12 @@ def generate(kind, component=COMPONENT):
         header = (COMPONENT if component.name == 'iq2020-legacy' else component) / 'iq2020.h'
         constants += '\n#include <algorithm>\n#include <cstdint>\n' + block(header.read_text(), 'struct IQ2020Response') + ';'
     if kind == 'controls':
-        methods = [block(source, 'bool validNumberValue(')]
+        methods = [block(source, 'bool validNumberValue('),
+                   block((component / 'iq2020.h').read_text(), 'inline float iq2020MinimumTemperature(')]
+        climate = (component / 'climate/iq2020_climate.cpp').read_text()
+        limits = climate[climate.index('const float minimum ='):climate.index('return traits;')]
+        methods.append('Limits visualLimits(bool celsius, bool coolzone_) { Limits traits;\n'
+                       + limits + 'return traits; }')
         methods += [block(source, f'void IQ2020Component::{name}(') for name in
                    ['buttonAction', 'numberAction', 'setNumberState', 'loop', 'sendIQ2020Command', 'switchAction', 'setSwitchState',
                     'selectAction', 'setSelectState', 'setTempAction', 'sendPendingTemperature', 'reconcileTemperature']]

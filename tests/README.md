@@ -13,7 +13,10 @@ recovery after IQ silence, response ages across clock rollover, checksum
 rejection, light-only and audio polling schedules, sensor-independent polling,
 and overlapping receive-buffer compaction. The `lights-diagnostics` firmware
 case uses binary connectivity sensors without numeric sensors. The `full` case
-includes all five communication diagnostics.
+uses a 30-second numeric interval, all communication counters and the firmware
+revision. The `text-only` case exercises the revision without a controller
+version sensor. Host tests check recovery accounting, timeout boundaries and
+the climate minima for Fahrenheit, Celsius and CoolZone.
 Run each `tests/esphome/test_*_schemas.py` file with the ESPHome Python environment.
 Generate or compile a selected configuration with
 `python tests/esphome/check.py --stage compile --case full`.

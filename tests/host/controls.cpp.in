@@ -13,6 +13,14 @@
 #define USE_IQ2020_SELECT
 #define USE_IQ2020_FAN
 #define USE_BINARY_SENSOR
+float fahrenheit_to_celsius(float f) { return (f-32)*5/9; }
+struct Limits {
+  float low=NAN, high=NAN;
+  void set_visual_min_temperature(float t) {low=t;}
+  void set_visual_max_temperature(float t) {high=t;}
+  void set_visual_target_temperature_step(float) {}
+  void set_visual_current_temperature_step(float) {}
+};
 struct BinarySensor {
   int value=NOT_SET;
   void publish_state(bool state) { value=state; }
@@ -161,6 +169,23 @@ int main(int argc,char**argv){
   else if(mode=="fan_alias") {f.fan_id=3;f.control({true,2});}
   else if(mode=="fan_speed") f.control({std::nullopt,1});
   else if(mode=="fan_on") f.control({true,std::nullopt});
+  else if(mode=="temperature_limits") {
+    for(bool celsius : {false,true}) for(bool coolzone : {false,true}) {
+      Limits limits=visualLimits(celsius,coolzone);
+      float expected=celsius ? (coolzone ? 15.5f : 26.0f) : fahrenheit_to_celsius(coolzone ? 60 : 80);
+      if(!std::isfinite(limits.low) || std::abs(limits.low-expected)>0.0001 || limits.high!=40) return 3;
+      IQ2020Component spa;
+      spa.coolzone_enabled_=coolzone;
+      spa.temp_celsius=celsius;
+      spa.target_temp=celsius ? 37 : 100;
+      float step=celsius ? 0.5f : 5.0f/9;
+      spa.setTempAction(limits.low-step);
+      spa.setTempAction(limits.high+step);
+      if(!spa.stream.packets.empty()) return 4;
+      spa.setTempAction(limits.low);
+      if(spa.stream.packets.size()!=1) return 5;
+    }
+  }
   else if(mode=="temperature") {c.setTempAction((101.0f-32)*5/9);c.setTempAction((102.0f-32)*5/9);c.acknowledgeTemperature();}
   else if(mode=="invalid_id") {c.numberAction(999,4);}
   else if(mode=="retry_expiry") {n.control(4);for(int i=0;i<20;i++){fake_millis+=201;c.loop();}}

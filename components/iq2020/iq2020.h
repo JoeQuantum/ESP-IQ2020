@@ -95,23 +95,33 @@
 #define NOT_SET -127
 #define LIGHTS_COLOR_CYCLE_OFF 9 // Select value for a paused color cycle (optional 9th color option)
 
+// Controller limits are expressed in the controller's native units.
+inline float iq2020MinimumTemperature(bool celsius, bool coolzone) {
+	if (celsius) return coolzone ? 15.5f : 26.0f;
+	return coolzone ? 60.0f : 80.0f;
+}
+
 // Accumulate unsigned deltas across millis() rollover. Saturate after ~49 days
 // of silence so an old response can never look recent again.
 struct IQ2020Response {
 	bool seen = false;
 	uint32_t age_ms = 0;
 	uint32_t updated_at = 0;
+	uint32_t timeouts = 0;
 
-	void record(uint32_t now) {
+	void record(uint32_t now, uint32_t timeout = 0) {
+		// A late reply can arrive in read() before the next loop checks the age.
+		if (timeout) update(now, timeout);
 		seen = true;
 		updated_at = now;
 		age_ms = 0;
 	}
 
-	void update(uint32_t now) {
+	void update(uint32_t now, uint32_t timeout = 0) {
 		if (!seen) return;
 		uint32_t elapsed = now - updated_at;
 		updated_at = now;
+		if (age_ms < timeout && elapsed >= timeout - age_ms) timeouts++;
 		age_ms += std::min(elapsed, UINT32_MAX - age_ms);
 	}
 
@@ -151,6 +161,7 @@ public:
 	void set_old_clock(bool old_clock) { this->old_clock_ = old_clock; }
 	void set_coolzone_enabled(bool coolzone_enabled) { this->coolzone_enabled_ = coolzone_enabled; }
 	bool isCoolzoneEnabled() { return this->coolzone_enabled_; }
+	void set_diagnostic_update_interval(uint32_t interval_ms) { diagnostic_update_interval_ = interval_ms; }
 	void set_polling_rate(int polling_rate) { this->polling_rate_ = polling_rate; }
 #ifdef USE_BINARY_SENSOR
 	void set_controller_connected_sensor(esphome::binary_sensor::BinarySensor *sensor) { this->controller_connected_sensor_ = sensor; }
@@ -166,6 +177,9 @@ public:
 	void set_controller_response_age_sensor(esphome::sensor::Sensor *sensor) { this->controller_response_age_sensor_ = sensor; }
 	void set_iq_response_age_sensor(esphome::sensor::Sensor *sensor) { this->iq_response_age_sensor_ = sensor; }
 	void set_checksum_errors_sensor(esphome::sensor::Sensor *sensor) { this->checksum_errors_sensor_ = sensor; }
+	void set_controller_timeouts_sensor(esphome::sensor::Sensor *sensor) { this->controller_timeouts_sensor_ = sensor; }
+	void set_iq_recovery_attempts_sensor(esphome::sensor::Sensor *sensor) { this->iq_recovery_attempts_sensor_ = sensor; }
+	void set_iq_recoveries_sensor(esphome::sensor::Sensor *sensor) { this->iq_recoveries_sensor_ = sensor; }
 	void set_current_f_temp_sensor(esphome::sensor::Sensor *temp) { this->current_f_temp_sensor_ = temp; }
 	void set_target_f_temp_sensor(esphome::sensor::Sensor *temp) { this->target_f_temp_sensor_ = temp; }
 	void set_outlet_f_temp_sensor(esphome::sensor::Sensor *temp) { this->outlet_f_temp_sensor_ = temp; }
@@ -311,6 +325,9 @@ protected:
 	esphome::sensor::Sensor *controller_response_age_sensor_{nullptr};
 	esphome::sensor::Sensor *iq_response_age_sensor_{nullptr};
 	esphome::sensor::Sensor *checksum_errors_sensor_{nullptr};
+	esphome::sensor::Sensor *controller_timeouts_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_recovery_attempts_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_recoveries_sensor_{nullptr};
 	esphome::sensor::Sensor *current_f_temp_sensor_{nullptr};
 	esphome::sensor::Sensor *target_f_temp_sensor_{nullptr};
 	esphome::sensor::Sensor *outlet_f_temp_sensor_{nullptr};
@@ -409,7 +426,12 @@ protected:
 	int got_audio_data = 0;
 	IQ2020Response controller_response_, iq_response_;
 	uint32_t checksum_errors_ = 0;
+	uint32_t last_health_check_ = 0;
 	uint32_t last_diagnostics_ = 0;
+	uint32_t diagnostic_update_interval_ = 5000;
+	uint32_t iq_recovery_attempts_ = 0;
+	uint32_t iq_recoveries_ = 0;
+	bool iq_recovery_pending_ = false;
 	uint32_t last_iq_poll = 0;
 	uint8_t iq_attempts_ = 0;
 	bool temp_celsius = false;

@@ -92,6 +92,16 @@ CONF_SENSOR_COOLZONE_STATE_RAW = "coolzone_state_raw"
 CONF_SENSOR_CONTROLLER_RESPONSE_AGE = "controller_response_age"
 CONF_SENSOR_IQ_RESPONSE_AGE = "iq_response_age"
 CONF_SENSOR_CHECKSUM_ERRORS = "checksum_errors"
+CONF_SENSOR_CONTROLLER_TIMEOUTS = "controller_timeouts"
+CONF_SENSOR_IQ_RECOVERY_ATTEMPTS = "iq_recovery_attempts"
+CONF_SENSOR_IQ_RECOVERIES = "iq_recoveries"
+
+COUNTER_SENSORS = (
+    CONF_SENSOR_CHECKSUM_ERRORS,
+    CONF_SENSOR_CONTROLLER_TIMEOUTS,
+    CONF_SENSOR_IQ_RECOVERY_ATTEMPTS,
+    CONF_SENSOR_IQ_RECOVERIES,
+)
 CONF_IQ2020_SERVER = "iq2020_server"
 
 CONFIG_SCHEMA = cv.Schema(
@@ -113,12 +123,15 @@ CONFIG_SCHEMA = cv.Schema(
             state_class=STATE_CLASS_MEASUREMENT,
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
-        cv.Optional(CONF_SENSOR_CHECKSUM_ERRORS): sensor.sensor_schema(
-            icon=ICON_COUNTER,
-            accuracy_decimals=0,
-            state_class=STATE_CLASS_TOTAL_INCREASING,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-        ),
+        **{
+            cv.Optional(key): sensor.sensor_schema(
+                icon=ICON_COUNTER,
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            )
+            for key in COUNTER_SENSORS
+        },
         cv.Optional(CONF_SENSOR_CURRENT_F_TEMPERATURE): sensor.sensor_schema(
             unit_of_measurement=UNIT_FAHRENHEIT,
             device_class=DEVICE_CLASS_TEMPERATURE,
@@ -457,9 +470,10 @@ async def to_code(config):
         sens = await sensor.new_sensor(config[CONF_SENSOR_IQ_RESPONSE_AGE])
         cg.add(server.set_iq_response_age_sensor(sens))
 
-    if CONF_SENSOR_CHECKSUM_ERRORS in config:
-        sens = await sensor.new_sensor(config[CONF_SENSOR_CHECKSUM_ERRORS])
-        cg.add(server.set_checksum_errors_sensor(sens))
+    for key in COUNTER_SENSORS:
+        if key in config:
+            sens = await sensor.new_sensor(config[key])
+            cg.add(getattr(server, f"set_{key}_sensor")(sens))
 
     if CONF_SENSOR_CURRENT_F_TEMPERATURE in config:
         sens = await sensor.new_sensor(config[CONF_SENSOR_CURRENT_F_TEMPERATURE])
