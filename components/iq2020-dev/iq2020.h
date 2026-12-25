@@ -32,6 +32,7 @@
 #define SWITCHCOUNT 12
 #define SWITCH_RETRY_COUNT 3
 #define SWITCH_RETRY_TIME 200
+#define IQ_RESPONSE_TIMEOUT_MS 5000
 #define CONTROL_READBACK_TIMEOUT 5000
 #define TEMP_READBACK_TIMEOUT 15000
 #define SWITCH_LIGHTS 0
@@ -161,6 +162,8 @@ public:
 	void set_old_clock(bool old_clock) { this->old_clock_ = old_clock; }
 	void set_coolzone_enabled(bool coolzone_enabled) { this->coolzone_enabled_ = coolzone_enabled; }
 	bool isCoolzoneEnabled() { return this->coolzone_enabled_; }
+	void set_iq_poll_interval(uint32_t ms) { iq_poll_interval_ = ms; }
+	void set_iq_stale_timeout(uint32_t ms) { iq_stale_timeout_ = ms; }
 	void set_diagnostic_update_interval(uint32_t interval_ms) { diagnostic_update_interval_ = interval_ms; }
 	void set_polling_rate(int polling_rate) { this->polling_rate_ = polling_rate; }
 #ifdef USE_BINARY_SENSOR
@@ -178,6 +181,8 @@ public:
 	void set_iq_response_age_sensor(esphome::sensor::Sensor *sensor) { this->iq_response_age_sensor_ = sensor; }
 	void set_checksum_errors_sensor(esphome::sensor::Sensor *sensor) { this->checksum_errors_sensor_ = sensor; }
 	void set_controller_timeouts_sensor(esphome::sensor::Sensor *sensor) { this->controller_timeouts_sensor_ = sensor; }
+	void set_iq_routine_polls_sensor(esphome::sensor::Sensor *sensor) { iq_routine_polls_sensor_ = sensor; }
+	void set_iq_consecutive_failures_sensor(esphome::sensor::Sensor *sensor) { iq_consecutive_failures_sensor_ = sensor; }
 	void set_iq_recovery_attempts_sensor(esphome::sensor::Sensor *sensor) { this->iq_recovery_attempts_sensor_ = sensor; }
 	void set_iq_recoveries_sensor(esphome::sensor::Sensor *sensor) { this->iq_recoveries_sensor_ = sensor; }
 	void set_current_f_temp_sensor(esphome::sensor::Sensor *temp) { this->current_f_temp_sensor_ = temp; }
@@ -239,6 +244,7 @@ public:
 	void set_salt_error_code_sensor(esphome::sensor::Sensor *sensor) { this->salt_error_code_sensor_ = sensor; }
 #endif
 #ifdef USE_TEXT_SENSOR
+	void set_iq_last_response_sensor(esphome::text_sensor::TextSensor *sensor) { iq_last_response_sensor_ = sensor; }
 	void set_version_sensor(esphome::text_sensor::TextSensor *text) { this->version_sensor_ = text; }
 	void set_rtc_datetime_sensor(esphome::text_sensor::TextSensor *text) { this->rtc_datetime_sensor_ = text; }
 	void set_salt_module_status_sensor(esphome::text_sensor::TextSensor *text) { this->salt_module_status_sensor_ = text; }
@@ -326,6 +332,8 @@ protected:
 	esphome::sensor::Sensor *iq_response_age_sensor_{nullptr};
 	esphome::sensor::Sensor *checksum_errors_sensor_{nullptr};
 	esphome::sensor::Sensor *controller_timeouts_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_routine_polls_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_consecutive_failures_sensor_{nullptr};
 	esphome::sensor::Sensor *iq_recovery_attempts_sensor_{nullptr};
 	esphome::sensor::Sensor *iq_recoveries_sensor_{nullptr};
 	esphome::sensor::Sensor *current_f_temp_sensor_{nullptr};
@@ -387,6 +395,7 @@ protected:
 	esphome::sensor::Sensor *salt_error_code_sensor_{nullptr};
 #endif
 #ifdef USE_TEXT_SENSOR
+	esphome::text_sensor::TextSensor *iq_last_response_sensor_{nullptr};
 	esphome::text_sensor::TextSensor *version_sensor_{nullptr};
 	esphome::text_sensor::TextSensor *rtc_datetime_sensor_{nullptr};
 	esphome::text_sensor::TextSensor *salt_module_status_sensor_{nullptr};
@@ -429,6 +438,11 @@ protected:
 	uint32_t last_health_check_ = 0;
 	uint32_t last_diagnostics_ = 0;
 	uint32_t diagnostic_update_interval_ = 5000;
+	uint32_t iq_poll_interval_ = 0;  // Opt-in. Zero preserves discovery and stale recovery only.
+	uint32_t iq_stale_timeout_ = 0;  // Zero derives the threshold from controller cadence.
+	uint32_t iq_routine_polls_ = 0;
+	uint32_t iq_consecutive_failures_ = 0;
+	bool iq_awaiting_reply_ = false;
 	uint32_t iq_recovery_attempts_ = 0;
 	uint32_t iq_recoveries_ = 0;
 	bool iq_recovery_pending_ = false;

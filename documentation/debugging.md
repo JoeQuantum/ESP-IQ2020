@@ -50,9 +50,13 @@ other spa traffic postpones general polling. General polling continues between
 retries. When an IQ query and a general poll are due together, the general
 poll follows one second later to allow time for the IQ reply.
 
-If a previously responsive IQ module falls silent for five minutes or three
-polling intervals, whichever is longer, the component resumes status requests
-at `polling_rate`. A valid reply stops retries. The component never reboots the
+By default, a previously responsive IQ module becomes stale after five
+minutes or three polling intervals, whichever is longer. Set `iq_stale_timeout`
+to override this threshold. For a module that normally waits for a query,
+set [`iq_poll_interval`](configuration.md#freshwater-iq-timing) to request
+routine status before the stale threshold. Any valid reply restarts the
+routine timer. While stale, the component sends recovery queries at
+`polling_rate` until a reply arrives. The component never reboots the
 spa or adjusts chemistry in response to silence. Configuring only
 [communication diagnostics](configuration.md#communication-diagnostics)
 does not enable IQ queries. Passive mode still records valid replies.

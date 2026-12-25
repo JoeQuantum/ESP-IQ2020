@@ -10,7 +10,8 @@ struct Sensor {float value=NAN;int count=0;void publish_state(float v){value=v;c
 uint32_t millis(){return 1000;}
 struct IQ2020Component {
   uint32_t checksum_errors_=0,iq_attempts_=0,next_poll=0,polling_rate_=65;
-  bool iq_recovery_pending_=false;
+  bool iq_recovery_pending_=false,iq_awaiting_reply_=false;
+  uint32_t iq_consecutive_failures_=0;
   uint32_t iq_recoveries_=0;
   IQ2020Response iq_response_,controller_response_;
   std::string versionstr;

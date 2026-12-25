@@ -13,8 +13,11 @@ recovery after IQ silence, response ages across clock rollover, checksum
 rejection, light-only and audio polling schedules, sensor-independent polling,
 and overlapping receive-buffer compaction. The `lights-diagnostics` firmware
 case uses binary connectivity sensors without numeric sensors. The `full` case
-uses a 30-second numeric interval, all communication counters and the firmware
-revision. The `text-only` case exercises the revision without a controller
+uses a 30-second numeric interval, four-minute routine IQ polling, a five-minute
+stale timeout, Home Assistant time, the UTC last-response text sensor, all
+communication counters and the firmware revision. Native tests exercise
+unsolicited replies, consecutive misses, repeated recovery, time synchronization
+and arbitration across clock rollover. The `text-only` case exercises the revision without a controller
 version sensor. Host tests check recovery accounting, timeout boundaries and
 the climate minima for Fahrenheit, Celsius and CoolZone.
 Run each `tests/esphome/test_*_schemas.py` file with the ESPHome Python environment.

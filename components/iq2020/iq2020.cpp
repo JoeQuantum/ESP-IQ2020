@@ -24,6 +24,9 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "esphome/core/util.h"
+#if defined(USE_TIME) && defined(USE_TEXT_SENSOR)
+#include "esphome/core/time.h"
+#endif
 #include "esphome/core/version.h"
 
 #include "esphome/components/network/util.h"
@@ -240,6 +243,8 @@ void IQ2020Component::dump_config() {
 	LOG_SENSOR("  ", "IQ response age:", this->iq_response_age_sensor_);
 	LOG_SENSOR("  ", "Checksum errors:", this->checksum_errors_sensor_);
 	LOG_SENSOR("  ", "Controller timeouts:", this->controller_timeouts_sensor_);
+	LOG_SENSOR("  ", "IQ routine polls:", this->iq_routine_polls_sensor_);
+	LOG_SENSOR("  ", "IQ consecutive failures:", this->iq_consecutive_failures_sensor_);
 	LOG_SENSOR("  ", "IQ recovery attempts:", this->iq_recovery_attempts_sensor_);
 	LOG_SENSOR("  ", "IQ recoveries:", this->iq_recoveries_sensor_);
 #endif
@@ -1689,6 +1694,17 @@ void IQ2020Component::onControllerStatus() {
 void IQ2020Component::onIQStatus() {
 	bool resume_startup = !iq_response_.seen && iq_attempts_ != 0;
 	iq_response_.record(::millis());
+	iq_awaiting_reply_ = false;
+	iq_consecutive_failures_ = 0;
+#if defined(USE_TIME) && defined(USE_TEXT_SENSOR)
+	// Use receipt time, never the controller clock or an inferred sample time.
+	if (iq_last_response_sensor_) {
+		auto utc = esphome::ESPTime::from_epoch_utc(::time(nullptr));
+		char timestamp[21];
+		if (utc.is_valid() && utc.strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ"))
+			iq_last_response_sensor_->publish_state(timestamp);
+	}
+#endif
 	if (iq_recovery_pending_) {
 		iq_recoveries_++;
 		iq_recovery_pending_ = false;
@@ -1704,6 +1720,7 @@ bool IQ2020Component::iqConfigured() const {
 
 void IQ2020Component::pollIQ(uint32_t now) {
 	last_iq_poll = now;
+	iq_awaiting_reply_ = true;
 	ESP_LOGD(TAG, "Poll Freshwater IQ");
 	unsigned char cmd[] = { 0x23, 0xD1, 0x00 };
 	sendIQ2020Command(0x37, 0x1F, 0x40, cmd, sizeof(cmd));
@@ -1715,21 +1732,37 @@ void IQ2020Component::updateCommunication(uint32_t now) {
 	const uint32_t controller_timeout = 3UL * polling_rate_ * 1000;
 	controller_response_.update(now, controller_timeout);
 	iq_response_.update(now);
-	const uint32_t iq_timeout = std::max<uint32_t>(300000, controller_timeout);
+	const uint32_t iq_timeout = iq_stale_timeout_ ? iq_stale_timeout_ : std::max<uint32_t>(300000, controller_timeout);
 
 #ifdef USE_SENSOR
-	// Discovery retries and recovery run independently of the controller schedule.
-	bool retry = iq_response_.seen ? !iq_response_.recent(iq_timeout) : iq_attempts_ == 3;
-	if (active_ && retry && (now - last_iq_poll >= polling_rate_ * 1000UL) && iqConfigured()) {
-		// Only count probes after discovery. Multiple probes await one valid reply.
-		if (iq_response_.seen) {
-			iq_recovery_attempts_++;
-			iq_recovery_pending_ = true;
+	const uint32_t since_query = now - last_iq_poll;
+	if (iq_awaiting_reply_ && since_query >= IQ_RESPONSE_TIMEOUT_MS) {
+		iq_awaiting_reply_ = false;
+		if (iq_consecutive_failures_ < UINT32_MAX) iq_consecutive_failures_++;
+	}
+
+	// Valid unsolicited traffic also postpones routine queries. Only stale IQ
+	// data can trigger recovery, regardless of controller traffic or reporting.
+	if (active_ && !iq_awaiting_reply_ && iqConfigured()) {
+		const uint32_t retry_interval = polling_rate_ * 1000UL;
+		const bool stale = iq_response_.seen && !iq_response_.recent(iq_timeout);
+		const bool discovery = !iq_response_.seen && iq_attempts_ == 3 && since_query >= retry_interval;
+		const bool recovery = stale && (!iq_recovery_pending_ || since_query >= retry_interval);
+		const bool routine = iq_poll_interval_ && iq_response_.recent(iq_timeout) &&
+			iq_response_.age_ms >= iq_poll_interval_ &&
+			(!iq_consecutive_failures_ || since_query >= iq_poll_interval_);
+		if (recovery || routine || discovery) {
+			if (recovery) {
+				iq_recovery_attempts_++;
+				iq_recovery_pending_ = true;
+			} else if (routine) {
+				iq_routine_polls_++;
+			}
+			pollIQ(now);
+			// IQ replies immediately. Leave bus time for it, but keep a due general
+			// poll ahead of the next retry even at the minimum five-second interval.
+			if ((int32_t)(next_poll - now) < 1000) next_poll = now + 1000;
 		}
-		pollIQ(now);
-		// IQ replies immediately. Leave bus time for it, but keep a due general
-		// poll ahead of the next retry even at the minimum five-second interval.
-		if ((int32_t)(next_poll - now) < 1000) next_poll = now + 1000;
 	}
 #endif
 
@@ -1753,6 +1786,8 @@ void IQ2020Component::updateCommunication(uint32_t now) {
 	};
 	publish_counter(checksum_errors_sensor_, checksum_errors_);
 	publish_counter(controller_timeouts_sensor_, controller_response_.timeouts);
+	publish_counter(iq_routine_polls_sensor_, iq_routine_polls_);
+	publish_counter(iq_consecutive_failures_sensor_, iq_consecutive_failures_);
 	publish_counter(iq_recovery_attempts_sensor_, iq_recovery_attempts_);
 	publish_counter(iq_recoveries_sensor_, iq_recoveries_);
 #endif
@@ -1799,6 +1834,7 @@ void IQ2020Component::pollState() {
 
 #ifdef USE_SENSOR
 	if (!iq_response_.seen && iq_attempts_ < 3 && iqConfigured()) {
+		if (iq_awaiting_reply_) return;
 		iq_attempts_++;
 		pollIQ(::millis());
 		return;

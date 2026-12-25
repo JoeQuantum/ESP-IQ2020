@@ -26,7 +26,7 @@ class MetadataSchemaTests(unittest.TestCase):
 
     def test_communication_diagnostics(self):
         ages = ['controller_response_age', 'iq_response_age']
-        counters = ['checksum_errors', 'controller_timeouts', 'iq_recovery_attempts', 'iq_recoveries']
+        counters = ['checksum_errors', 'controller_timeouts', 'iq_routine_polls', 'iq_recovery_attempts', 'iq_recoveries']
         config = self.schema('sensor')({key: {'name': key} for key in ages + counters})
         for key in ages:
             self.assertEqual(config[key]['unit_of_measurement'], 's')
@@ -42,6 +42,36 @@ class MetadataSchemaTests(unittest.TestCase):
         for key in health:
             self.assertEqual(config[key]['device_class'], 'connectivity')
             self.assertEqual(config[key]['entity_category'], 'diagnostic')
+
+    def test_iq_timing(self):
+        CORE.reset()
+        schema = importlib.import_module('iq2020').CONFIG_SCHEMA
+        poll, stale = 'iq_poll_interval', 'iq_stale_timeout'
+        self.assertNotIn(poll, schema({}))
+        self.assertNotIn(stale, schema({}))
+        config = schema({poll: '4min', stale: '5min'})
+        self.assertEqual(config[poll].total_milliseconds, 240000)
+        self.assertEqual(config[stale].total_milliseconds, 300000)
+        schema({poll: '5s', stale: '10s'})
+        schema({poll: '355s', 'polling_rate': 120})
+        schema({stale: '24h'})
+        for invalid in [{poll: '4999ms'}, {stale: '9s'}, {stale: '25h'},
+                        {poll: '0s'}, {poll: '296s'}, {poll: '1min', stale: '64s'},
+                        {poll: '5min', stale: '4min'}]:
+            with self.subTest(invalid=invalid), self.assertRaises(cv.Invalid):
+                schema(invalid)
+
+    def test_iq_streak_and_time_source(self):
+        key = 'iq_consecutive_failures'
+        streak = self.schema('sensor')({key: {'name': 'Misses'}})[key]
+        self.assertEqual(streak['state_class'], 'measurement')
+        self.assertEqual(streak['entity_category'], 'diagnostic')
+        schema = self.schema('text_sensor')
+        config = {'iq_last_response': {'name': 'Last IQ reply'}}
+        with self.assertRaisesRegex(cv.Invalid, 'requires component time'):
+            schema(config)
+        CORE.loaded_integrations.add('time')
+        self.assertEqual(schema(config)['iq_last_response']['entity_category'], 'diagnostic')
 
     def test_diagnostic_update_interval(self):
         CORE.reset()

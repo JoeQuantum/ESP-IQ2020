@@ -16,6 +16,8 @@ CONF_FRESHWATER_EMULATION = "freshwater_emulation"
 CONF_AUDIO_EMULATION = "audio_emulation"
 CONF_COOLZONE = "coolzone"
 CONF_POLLING_RATE = "polling_rate"
+CONF_IQ_POLL_INTERVAL = "iq_poll_interval"
+CONF_IQ_STALE_TIMEOUT = "iq_stale_timeout"
 CONF_DIAGNOSTIC_UPDATE_INTERVAL = "diagnostic_update_interval"
 CONF_TRIGGER_POLL_PIN = "trigger_poll_pin"
 CONF_TEMP_UNIT = "temp_unit"
@@ -37,6 +39,17 @@ def validate_polling_rate(polling_rate):
         raise cv.Invalid("Polling rate must be 5 or above.")
     return polling_rate
 
+
+def validate_iq_timing(config):
+    # Allow a routine query its full reply window before entering recovery.
+    if CONF_IQ_POLL_INTERVAL in config:
+        stale = config.get(CONF_IQ_STALE_TIMEOUT)
+        timeout_ms = stale.total_milliseconds if stale else max(300000, 3000 * config[CONF_POLLING_RATE])
+        if config[CONF_IQ_POLL_INTERVAL].total_milliseconds + 5000 > timeout_ms:
+            raise cv.Invalid("iq_poll_interval must be at least 5s shorter than the IQ stale timeout")
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.require_esphome_version(2022, 3, 0),
     cv.Schema(
@@ -47,6 +60,14 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_FLOW_CONTROL_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_POLLING_RATE, default = 65): cv.All(cv.positive_int, validate_polling_rate),
             cv.Optional(CONF_LEGACY_POLLING, default = 'false'): cv.boolean,
+            cv.Optional(CONF_IQ_POLL_INTERVAL): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=5), max=cv.TimePeriod(days=1)),
+            ),
+            cv.Optional(CONF_IQ_STALE_TIMEOUT): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=10), max=cv.TimePeriod(days=1)),
+            ),
             cv.Optional(CONF_DIAGNOSTIC_UPDATE_INTERVAL, default="5s"): cv.All(
                 cv.positive_time_period_milliseconds,
                 cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(days=1)),
@@ -64,6 +85,7 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(cv.COMPONENT_SCHEMA)
     .extend(uart.UART_DEVICE_SCHEMA),
+    validate_iq_timing,
 )
 
 async def to_code(config):
@@ -71,6 +93,10 @@ async def to_code(config):
     cg.add(var.set_port(config[CONF_PORT]))
     cg.add(var.set_buffer_size(config[CONF_BUFFER_SIZE]))
     cg.add(var.set_polling_rate(config[CONF_POLLING_RATE]))
+    if CONF_IQ_POLL_INTERVAL in config:
+        cg.add(var.set_iq_poll_interval(config[CONF_IQ_POLL_INTERVAL]))
+    if CONF_IQ_STALE_TIMEOUT in config:
+        cg.add(var.set_iq_stale_timeout(config[CONF_IQ_STALE_TIMEOUT]))
     cg.add(var.set_diagnostic_update_interval(config[CONF_DIAGNOSTIC_UPDATE_INTERVAL]))
     cg.add(var.set_legacy_polling(config[CONF_LEGACY_POLLING]))
     cg.add(var.set_ace_emulation(config[CONF_ACE_EMULATION]))

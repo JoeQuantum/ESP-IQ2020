@@ -8,6 +8,7 @@ from esphome.const import ENTITY_CATEGORY_DIAGNOSTIC
 from . import ns, IQ2020Component
 
 CONF_IQ2020_SERVER = "iq2020_server"
+CONF_SENSOR_IQ_LAST_RESPONSE = "iq_last_response"
 CONF_SENSOR_FIRMWARE_REVISION = "firmware_revision"
 CONF_SENSOR_VERSION = "versionstr"
 CONF_SENSOR_RTC_DATETIME = "rtc_datetime"
@@ -17,6 +18,12 @@ CONF_SENSOR_SALT_LEVEL_FRIENDLY = "salt_level_friendly"
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_IQ2020_SERVER): cv.use_id(IQ2020Component),
+        cv.Optional(CONF_SENSOR_IQ_LAST_RESPONSE): cv.All(
+            cv.requires_component("time"),
+            text_sensor.text_sensor_schema(
+                icon="mdi:clock-check-outline", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
+        ),
         cv.Optional(CONF_SENSOR_FIRMWARE_REVISION): text_sensor.text_sensor_schema(
             icon="mdi:source-commit", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
         ),
@@ -61,6 +68,10 @@ def component_revision(component=Path(__file__).resolve().parent):
 async def to_code(config):
     server = await cg.get_variable(config[CONF_IQ2020_SERVER])
     
+    if CONF_SENSOR_IQ_LAST_RESPONSE in config:
+        sens = await text_sensor.new_text_sensor(config[CONF_SENSOR_IQ_LAST_RESPONSE])
+        cg.add(server.set_iq_last_response_sensor(sens))
+
     if CONF_SENSOR_FIRMWARE_REVISION in config:
         sens = await text_sensor.new_text_sensor(config[CONF_SENSOR_FIRMWARE_REVISION])
         cg.add(sens.publish_state(component_revision()))

@@ -360,6 +360,22 @@ def polling_harness(component):
 #define USE_TEXT_SENSOR
 #define USE_BINARY_SENSOR
 #define USE_IQ2020_SELECT
+#include <ctime>
+#define USE_TIME
+struct TextSensor {
+    std::string state;
+    void publish_state(const char *s) { state = s; }
+};
+namespace esphome {
+struct ESPTime {
+    static inline time_t clock = 0;
+    static ESPTime from_epoch_utc(time_t) { return {}; }
+    bool is_valid() const { return clock != 0; }
+    size_t strftime(char *out, size_t n, const char *format) {
+        return std::strftime(out, n, format, std::gmtime(&clock));
+    }
+};
+}
 unsigned long clock_ms = 1000;
 unsigned long millis() { return clock_ms; }
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -399,6 +415,11 @@ public:
     Sensor *controller_timeouts_sensor_ = nullptr, *iq_recovery_attempts_sensor_ = nullptr, *iq_recoveries_sensor_ = nullptr;
     IQ2020Response controller_response_, iq_response_;
     uint32_t diagnostic_update_interval_ = 5000, last_health_check_ = 0;
+    TextSensor *iq_last_response_sensor_ = nullptr;
+    Sensor *iq_routine_polls_sensor_ = nullptr, *iq_consecutive_failures_sensor_ = nullptr;
+    uint32_t iq_poll_interval_ = 0, iq_stale_timeout_ = 0;
+    uint32_t iq_routine_polls_ = 0, iq_consecutive_failures_ = 0;
+    bool iq_awaiting_reply_ = false;
     uint32_t iq_recovery_attempts_ = 0, iq_recoveries_ = 0;
     bool iq_recovery_pending_ = false;
     uint32_t last_diagnostics_ = 0, checksum_errors_ = 0, last_iq_poll = 0;
@@ -502,6 +523,7 @@ void retry() {
     clock_ms = 10000; c.onControllerStatus();
     clock_ms = 11000; c.loop();
     require(stream.iq_count() == 3, "ORP-only config must make initial attempts");
+    require(c.iq_consecutive_failures_ == 2 && c.iq_routine_polls_ == 0, "Missed discovery replies");
     clock_ms = 12000; c.pollState();
     require(stream.sent.back()[5] == 2, "General polling must continue between IQ retries");
     c.next_poll = 200000;
@@ -513,6 +535,7 @@ void retry() {
     clock_ms = 141000; c.loop();
     require(stream.iq_count() == 5, "Unanswered IQ polls must continue retrying");
     c.onIQStatus();
+    require(c.iq_consecutive_failures_ == 0, "A valid reply clears discovery misses");
     clock_ms = 206000; c.next_poll = clock_ms; c.loop();
     require(stream.iq_count() == 5 && stream.sent.back()[5] == 2, "A received IQ response must stop retries");
     require(c.iq_recovery_attempts_ == 0 && c.iq_recoveries_ == 0, "Discovery is not recovery");
@@ -645,6 +668,109 @@ void counters() {
     require(wrapped.timeouts == 1, "Timeout must survive rollover");
 #endif
 }
+void routine() {
+#ifdef USE_SENSOR
+    Stream stream;
+    Sensor sensor, polls, misses, connected;
+    IQ2020Component c(&stream);
+    c.iq_ph_sensor_ = &sensor;
+    c.iq_routine_polls_sensor_ = &polls;
+    c.iq_consecutive_failures_sensor_ = &misses;
+    c.iq_connected_sensor_ = &connected;
+    c.iq_poll_interval_ = 60000;
+    c.iq_stale_timeout_ = 150000;
+    c.diagnostic_update_interval_ = 1000;
+    clock_ms = 10000; c.onIQStatus();
+    clock_ms = 69999; c.loop();
+    require(stream.iq_count() == 0 && polls.state == 0, "Do not poll early");
+    c.onIQStatus();  // Unsolicited traffic starts a new interval.
+    clock_ms = 129998; c.onControllerStatus(); c.loop();
+    require(stream.iq_count() == 0, "Unsolicited IQ reply prevents unnecessary queries");
+    clock_ms++; c.next_poll = clock_ms; c.loop();
+    require(stream.iq_count() == 1 && stream.sent.back()[1] == 0x37, "Routine query wins arbitration");
+    clock_ms += 1000; c.loop();
+    require(stream.sent.back()[5] == 2 && polls.state == 1, "Controller poll resumes");
+    c.onIQStatus();
+    require(!c.iq_recoveries_ && !c.iq_recovery_attempts_, "Routine reply is not recovery");
+    clock_ms += 60000; c.loop();
+    require(polls.state == 2 && misses.state == 0, "Routine count");
+    clock_ms += 4999; c.loop();
+    require(!c.iq_consecutive_failures_, "Reply window still open");
+    clock_ms++; c.loop();
+    require(c.iq_consecutive_failures_ == 1, "Timeout at five seconds");
+    clock_ms += 55000; c.loop();
+    require(polls.state == 3 && misses.state == 1 && connected.state == 1, "One miss per unanswered poll");
+    clock_ms += 5000; c.loop();
+    require(misses.state == 2 && c.iq_recovery_attempts_ == 0, "Repeated misses before stale");
+    clock_ms += 25000; c.loop();
+    require(connected.state == 0 && c.iq_recovery_attempts_ == 1 && polls.state == 3,
+            "Stale overrides routine and starts recovery");
+    clock_ms += 64999; c.loop();
+    require(c.iq_recovery_attempts_ == 1 && misses.state == 3, "Recovery retries respect controller cadence");
+    clock_ms++; c.loop();
+    require(c.iq_recovery_attempts_ == 2, "Recovery retry due");
+    c.onIQStatus(); c.onIQStatus();
+    clock_ms += 5000; c.loop();
+    require(c.iq_recoveries_ == 1 && misses.state == 0 && connected.state == 1, "Reply clears miss streak once");
+    c.active_ = false;
+    clock_ms += 60000; c.loop();
+    require(c.iq_routine_polls_ == 3, "Passive mode never schedules routine queries");
+#endif
+}
+void routine_day() {
+#ifdef USE_SENSOR
+    // A module that only answers queries should never need recovery when
+    // every four-minute poll succeeds, even across a millis() rollover.
+    Stream stream;
+    Sensor sensor;
+    IQ2020Component c(&stream);
+    c.iq_ph_sensor_ = &sensor;
+    c.iq_poll_interval_ = 240000;
+    c.iq_stale_timeout_ = 300000;
+    c.diagnostic_update_interval_ = 30000;
+    clock_ms = UINT32_MAX - 120000;
+    c.onIQStatus();
+    for (int second = 1; second <= 86400; ++second) {
+        clock_ms = uint32_t(clock_ms + 1000);
+        if (second % 65 == 0) c.onControllerStatus();
+        c.loop();
+        require(c.iq_awaiting_reply_ == (second % 240 == 0), "Routine poll cadence drifted");
+        if (c.iq_awaiting_reply_) c.onIQStatus();
+    }
+    require(stream.iq_count() == 360 && c.iq_routine_polls_ == 360, "Expected 360 routine polls");
+    require(!c.iq_recovery_attempts_ && !c.iq_recoveries_ && !c.iq_consecutive_failures_,
+            "Normal request-response traffic must not record outages");
+#endif
+}
+void iq_time() {
+    Stream stream;
+    IQ2020Component c(&stream);
+    TextSensor stamp;
+    c.iq_last_response_sensor_ = &stamp;
+    c.iq_poll_interval_ = 5000;
+    c.iq_stale_timeout_ = 10000;
+    clock_ms = UINT32_MAX - 2000; c.onIQStatus();
+    require(stamp.state.empty(), "Do not emit an epoch before time sync");
+    esphome::ESPTime::clock = 1704067200;
+    c.onControllerStatus();
+    require(stamp.state.empty(), "Unrelated traffic must not timestamp IQ");
+    c.onIQStatus();
+    require(stamp.state == "2024-01-01T00:00:00Z", "ISO UTC IQ receipt time");
+    clock_ms = 2999; c.loop();
+    require(!stream.iq_count(), "Timestamp alone must stay passive");
+#ifdef USE_SENSOR
+    Sensor sensor;
+    c.iq_orp_sensor_ = &sensor;
+    clock_ms++; c.loop();
+    require(c.iq_routine_polls_ == 1, "Routine query crosses millis rollover");
+    clock_ms = 7999; c.loop();
+    require(!c.iq_recovery_attempts_, "No overlapping recovery while reply pending");
+    clock_ms++; c.loop();
+    require(c.iq_recovery_attempts_ == 1 && c.iq_consecutive_failures_ == 1, "Late loop allows full window");
+    esphome::ESPTime::clock += 10; c.onIQStatus();
+    require(stamp.state == "2024-01-01T00:00:10Z", "Repeated statuses update receipt time");
+#endif
+}
 void recovery() {
 #ifdef USE_SENSOR
     Stream stream;
@@ -714,6 +840,9 @@ int main(int argc, char **argv) {
         else if (name == "cadence") cadence();
         else if (name == "diagnostics") diagnostics();
         else if (name == "counters") counters();
+        else if (name == "routine") routine();
+        else if (name == "routine-day") routine_day();
+        else if (name == "iq_time") iq_time();
         else if (name == "recovery") recovery();
         else if (name == "receive") receive();
         else throw std::runtime_error("Unknown test case");
@@ -776,6 +905,15 @@ class PollingTests(unittest.TestCase):
 
     def test_recovery_counters_and_independent_diagnostic_interval(self):
         self.run_case("counters")
+
+    def test_routine_and_recovery_polling_with_consecutive_misses(self):
+        self.run_case("routine")
+
+    def test_day_of_successful_routine_polls_without_false_recoveries(self):
+        self.run_case("routine-day")
+
+    def test_iq_timestamp_and_rollover(self):
+        self.run_case("iq_time")
 
     def test_recover_after_iq_silence_without_starving_general_polls(self):
         self.run_case("recovery")

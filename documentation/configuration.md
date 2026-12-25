@@ -746,6 +746,12 @@ does not send any queries.
 ```yaml
 iq2020:
   diagnostic_update_interval: 30s
+  iq_poll_interval: 4min
+  iq_stale_timeout: 5min
+
+# Required only for iq_last_response. Reuse an existing time source if present.
+time:
+  - platform: homeassistant
 
 sensor:
   - platform: iq2020
@@ -757,6 +763,10 @@ sensor:
       name: Spa Bus Checksum Errors
     controller_timeouts:
       name: Spa Controller Timeouts
+    iq_routine_polls:
+      name: FreshWater IQ Routine Polls
+    iq_consecutive_failures:
+      name: FreshWater IQ Consecutive Failures
     iq_recovery_attempts:
       name: FreshWater IQ Recovery Attempts
     iq_recoveries:
@@ -764,6 +774,8 @@ sensor:
 
 text_sensor:
   - platform: iq2020
+    iq_last_response:
+      name: FreshWater IQ Last Response
     firmware_revision:
       name: IQ2020 Firmware Revision
 
@@ -789,24 +801,21 @@ off until its first reply and turns off again after the interval below.
 | Indicator | Reply that refreshes it | Silence interval |
 | --- | --- | --- |
 | `controller_connected` | Controller status `02 55` or `02 56` | Three polling intervals (195 seconds by default) |
-| `iq_connected` | FreshWater IQ status `23 D1` | Five minutes or three polling intervals, whichever is longer |
+| `iq_connected` | FreshWater IQ status `23 D1` | `iq_stale_timeout` (default is the longer of five minutes and three controller polling intervals) |
 
 `checksum_errors` counts complete frames rejected for an invalid checksum since
 boot. Incomplete frames and stray bytes do not count. A rejected frame cannot
 refresh either indicator.
 
-The three additional counters also reset on ESP restart. They publish only
+The following counters also reset on ESP restart. They publish only
 when changed, at the next diagnostic update.
 
 | Counter | What increments it |
 | --- | --- |
 | `controller_timeouts` | One per silence interval crossing after the first valid controller status. Another reply must arrive before a new outage can count. |
+| `iq_routine_polls` | A scheduled query after discovery while the last IQ reply is still fresh. |
 | `iq_recovery_attempts` | Each IQ status query sent after a previously seen module goes silent. Initial discovery and its retries are excluded. |
 | `iq_recoveries` | The first valid IQ reply after one or more recovery queries. Further replies do not count until another query is sent. |
-
-On a spa that relies on periodic IQ queries, successful recoveries can occur
-during normal operation. A reply shows communication resumed. The protocol
-does not establish which request caused it.
 
 `firmware_revision` reports the first 12 characters of the IQ2020 component's
 Git commit at build time. Modified tracked component files add `-dirty`.
@@ -814,7 +823,38 @@ When Git metadata is unavailable, the value is `unknown`. A cached checkout
 reports the commit used for that build, even if the branch has since advanced.
 Use `versionstr` for the spa controller's own firmware version.
 
-A valid IQ response can repeat an earlier reading, including zero. Its age
-measures bus activity. The time of the physical water sample remains unknown.
+### FreshWater IQ timing
+
+Use at least one IQ measurement (such as `iq_ph`) to enable queries.
+For modules that reply only when asked, choose a routine interval shorter
+than the stale timeout. In the example, four minutes without a valid reply
+triggers a routine query. A reply restarts that timer. Five minutes of silence
+marks the link stale and starts recovery. General spa polling keeps its own
+schedule throughout.
+
+- `iq_poll_interval` is optional. Omit it to retain discovery and stale
+  recovery only. With that default, a module that needs periodic queries
+  can record recoveries during normal operation. When set, the interval must
+  be between `5s` and `24h` and allow at least `5s` before the stale
+  timeout. Unanswered routine polls repeat at the same interval while
+  the link is still fresh.
+- `iq_stale_timeout` accepts `10s` through `24h`. It controls both
+  `iq_connected` and the switch to recovery. Recovery retries use
+  `polling_rate` (default 65 seconds). No second IQ query is sent while a
+  reply is pending. Discovery and routine queries never count as recoveries.
+- `iq_consecutive_failures` counts consecutive IQ requests still unanswered
+  after five seconds, including discovery and recovery. Any valid IQ status
+  clears the streak. It is a measurement, so a streak that clears between
+  diagnostic updates may never appear in Home Assistant.
+- `iq_last_response` is a UTC text sensor, for example
+  `2026-01-02T03:04:05Z`. It updates on valid replies once ESPHome has
+  synchronized its clock. A reply received before synchronization cannot
+  supply a timestamp. Polling and stale detection use elapsed time even
+  without a clock.
+
+Unsolicited status also refreshes the link. The protocol cannot identify
+which request caused a reply. The timestamp records when the ESP received
+the module status. The water sample time remains unknown, and a valid
+reply can repeat an earlier reading, including zero.
 Silence leaves the last readings intact. See [FreshWater IQ polling](debugging.md#freshwater-iq-polling)
 for recovery behavior.
