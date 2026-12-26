@@ -61,6 +61,10 @@ def generate(kind, component=COMPONENT):
                        + audio_ack + '\n' + audio_status + '\n}')
         ack = block(source, 'if ((pending_temp != NOT_SET) && (cmdlen == 9)')
         methods.append('void IQ2020Component::acknowledgeTemperature() { int cmdlen=9; unsigned char processingBuffer[9]={0,0,0,0,0,1,9,6,0};\n' + ack + '\n}')
+        lights = block(source, 'if ((cmdlen == 28) && (processingBuffer[5] == 0x17) && (processingBuffer[6] == 0x05))')
+        intensity = block(lights[lights.index('#ifdef USE_IQ2020_NUMBER'):], 'for (int i = 0; i < 4; i++)')
+        methods.append('void IQ2020Component::lightReport(unsigned char value) {\n'
+                       'unsigned char processingBuffer[28]{}; processingBuffer[8] = value;\n' + intensity + '\n}')
     elif kind == 'rx':
         methods = [block(source, signature) for signature in ['int readCounterEx(', 'void IQ2020Component::processRawIQ2020Data(', 'int IQ2020Component::nextPossiblePacket(']]
         prefix = source[source.index('int IQ2020Component::processIQ2020Command() {'):source.index('\n\t// Spa Connection Kit -> IQ2020 Request')]

@@ -72,6 +72,7 @@ public:
     int cmdlen = 140, ace_status = 0;
     bool active_ = true;
     uint8_t select_retry[SELECTCOUNT] = {}, number_retry[NUMBERCOUNT] = {};
+    uint8_t light_best_distance[4] = {};
     unsigned long select_deadline[SELECTCOUNT] = {}, number_deadline[NUMBERCOUNT] = {};
     unsigned char audio_module_address = 0x33, salt_module_address = 0x29;
     std::vector<std::vector<unsigned char>> sent;
@@ -447,6 +448,7 @@ public:
     unsigned long connectionKit = 1, last_pin_check_time = 0;
     int switch_pending[SWITCHCOUNT], switch_state[SWITCHCOUNT] = {};
     uint8_t switch_retry[SWITCHCOUNT] = {};
+    uint32_t switch_deadline[SWITCHCOUNT] = {};
     int pending_temp = NOT_SET, pending_temp_cmd = NOT_SET, pending_temp_retry = 0;
     unsigned long temp_command_deadline_ = 0;
     std::string versionstr;

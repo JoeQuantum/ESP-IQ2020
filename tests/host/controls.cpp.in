@@ -39,7 +39,9 @@ struct FanCall {
 struct FakePin{void digital_write(bool){} bool digital_read(){return false;}};
 struct FakeStream{
   std::vector<std::vector<unsigned char>> packets;
-  void write_array(unsigned char*p,int n){packets.emplace_back(p,p+n);} void flush(){}
+  unsigned flush_delay_ms=0;
+  void write_array(unsigned char*p,int n){packets.emplace_back(p,p+n);}
+  void flush(){fake_millis+=flush_delay_ms;}
 };
 struct FakeClimate {void updateTempsC(float,float,int){} void updateTempsF(float,float,int){}};
 FakeClimate* g_iq2020_climate=nullptr;
@@ -74,9 +76,12 @@ public:
   void setAudioButton(int) {}
   void saltFrame(unsigned char *processingBuffer, int cmdlen);
   void audioFrame(unsigned char *processingBuffer, int cmdlen);
+  void lightReport(unsigned char value);
   uint32_t audio_readback_at_=0;
   int got_audio_data=5;
   uint8_t number_retry[NUMBERCOUNT]{},switch_retry[SWITCHCOUNT]{},select_retry[SELECTCOUNT]{};
+  uint32_t switch_deadline[SWITCHCOUNT]{};
+  uint8_t light_best_distance[4]{};
   unsigned long number_deadline[NUMBERCOUNT]{},select_deadline[SELECTCOUNT]{},temp_command_deadline_=0;
   unsigned long next_retry=0,next_poll=10000000,activate_at_=0,connectionKit=1,last_pin_check_time=0;
   bool active_=true,ace_emulation_=false,temp_celsius=false,coolzone_enabled_=false;
@@ -159,6 +164,13 @@ int main(int argc,char**argv){
     n.number_id=NUMBER_FILTER2_LENGTH;
     n.control(150);
   }
+  else if(mode=="filter_expired" || mode=="filter_unknown") {
+    c.setNumberState(NUMBER_FILTER1_LENGTH,60);
+    if(mode=="filter_expired") c.setNumberState(NUMBER_FILTER2_LENGTH,30);
+    c.numberAction(NUMBER_FILTER2_LENGTH,150);
+    fake_millis+=CONTROL_READBACK_TIMEOUT;
+    c.numberAction(NUMBER_FILTER1_LENGTH,120);
+  }
   else if(mode=="reboot" || mode=="reboot_inactive") {
     c.active_=mode=="reboot";
     c.buttonAction(3);
@@ -207,6 +219,38 @@ int main(int argc,char**argv){
   }
   else if(mode=="normal") n.control(4);
   else if(mode=="retry") {n.control(4);for(int i=0;i<3;i++){fake_millis+=201;c.loop();}}
+  else if(mode=="deadline" || mode=="deadline_before" || mode=="deadline_after") {
+    fake_millis=UINT32_MAX-1000;
+    n.control(0);
+    c.switchAction(SWITCH_SPALOCK,1);
+    const int offset=mode=="deadline_before" ? -1 : (mode=="deadline_after" ? 1000 : 0);
+    fake_millis=uint32_t(fake_millis+CONTROL_READBACK_TIMEOUT+offset);
+    c.loop();
+  }
+  else if(mode=="switch_slow_flush" || mode=="light_slow_flush") {
+    if(mode=="switch_slow_flush") {
+      c.switchAction(SWITCH_SPALOCK,1);
+      c.switchAction(SWITCH_TEMPLOCK,1);
+    } else {
+      c.lightReport(1);
+      c.numberAction(NUMBER_LIGHTS1_INTENSITY,3);
+    }
+    fake_millis+=CONTROL_READBACK_TIMEOUT-1;
+    c.stream.flush_delay_ms=2;
+    if(mode=="switch_slow_flush") c.loop();
+    else c.lightReport(1);
+  }
+  else if(mode=="stale_salt") {
+    n.control(0);
+    for(int i=0;i<=SWITCH_RETRY_COUNT;i++) {
+      c.setNumberState(NUMBER_SALT_POWER,3);
+      fake_millis+=SWITCH_RETRY_TIME;
+      c.loop();
+    }
+    c.switchAction(SWITCH_SPALOCK,1);
+    fake_millis+=SWITCH_RETRY_TIME;
+    c.loop();
+  }
   else if(mode=="pending") {n.control(4);n.publish_state(4);c.setNumberState(NUMBER_SALT_POWER,3);}
   else if(mode=="inactive") {c.active_=false;n.control(6);}
   else if(mode=="fan_alias") {f.fan_id=3;f.control({true,2});}
@@ -245,6 +289,11 @@ int main(int argc,char**argv){
   else if(mode=="temperature_followup") {c.setTempAction((101.0f-32)*5/9);c.setTempAction((102.0f-32)*5/9);c.acknowledgeTemperature();c.target_temp=101;c.reconcileTemperature();c.acknowledgeTemperature();}
   else if(mode=="temperature_confirm") {c.setTempAction((101.0f-32)*5/9);c.setTempAction((102.0f-32)*5/9);c.target_temp=101;c.reconcileTemperature();c.target_temp=102;c.reconcileTemperature();c.acknowledgeTemperature();}
   else if(mode=="temperature_expiry") {c.setTempAction((101.0f-32)*5/9);fake_millis+=16000;c.loop();c.acknowledgeTemperature();}
+  else if(mode=="temperature_late_report") {
+    c.setTempAction((101.0f-32)*5/9);
+    fake_millis+=TEMP_READBACK_TIMEOUT;
+    c.reconcileTemperature();  // Incoming status is processed before loop() expires requests.
+  }
   else if(mode=="temperature_rejected") {c.setTempAction(NAN);c.setTempAction(INFINITY);c.setTempAction(90);c.active_=false;c.setTempAction(38);}
   else if(mode=="temperature_retry") {c.setTempAction((101.0f-32)*5/9);for(int i=0;i<10;i++)c.reconcileTemperature();}
   else if(mode=="temperature_negative") {c.setTempAction((99.0f-32)*5/9);}
@@ -252,11 +301,39 @@ int main(int argc,char**argv){
   else if(mode=="invalid_reports") {c.number_state[7]=1;c.select_state[1]=1;c.setNumberState(7,255);c.setSelectState(1,255);c.numberAction(7,2);c.selectAction(1,2);}
   else if(mode=="invalid_setters") {c.setNumberState(999,3);c.setSwitchState(999,1);c.setSelectState(999,1);c.switchAction(999,1);c.selectAction(999,1);}
   else if(mode=="outbound_capacity") {unsigned char data[64]{};c.sendIQ2020Command(1,31,64,data,59);c.sendIQ2020Command(1,31,64,data,-1);c.sendIQ2020Command(1,31,64,data,58);}
-  else if(mode=="light_budget") {c.number_state[7]=1;c.numberAction(7,2);for(int i=0;i<10;i++){c.setNumberState(7,1);if(c.number_pending[7]!=NOT_SET)c.numberAction(7,c.number_pending[7],true);}}
+  else if(mode=="light_oscillating") {
+    c.lightReport(1);
+    c.numberAction(NUMBER_LIGHTS1_INTENSITY,3);
+    for(int i=0;i<10;i++) c.lightReport(i%2==0 ? 2 : 1);
+  }
+  else if(mode=="light_budget" || mode=="light_invalid" || mode=="light_late" ||
+          mode=="light_progress" || mode=="light_regression") {
+    c.lightReport(1);
+    c.numberAction(NUMBER_LIGHTS1_INTENSITY,mode=="light_progress" ? 3 : 2);
+    if(mode=="light_budget") {
+      for(int i=0;i<10;i++) c.lightReport(1);
+    } else if(mode=="light_invalid") {
+      c.lightReport(6);
+      c.lightReport(255);
+    } else if(mode=="light_late") {
+      fake_millis+=CONTROL_READBACK_TIMEOUT;
+      c.lightReport(1);
+    } else {
+      for(int i=0;i<SWITCH_RETRY_COUNT;i++) c.lightReport(1);
+      c.stream.packets.clear();
+      fake_millis+=CONTROL_READBACK_TIMEOUT-1;
+      c.lightReport(mode=="light_regression" ? 0 : 2);
+      fake_millis++;
+      if(mode=="light_progress") c.lightReport(2);
+    }
+  }
   else if(mode=="light_no_reply") {c.number_state[7]=1;c.numberAction(7,2);for(int i=0;i<30;i++){fake_millis+=201;c.loop();}}
   else if(mode=="color_budget") {c.select_state[1]=1;c.selectAction(1,2);for(int i=0;i<10;i++){c.setSelectState(1,1);if(c.select_pending[1]!=NOT_SET)c.selectAction(1,c.select_pending[1],true);}}
   else return 2;
-  std::cout<<"{\"packets\":"<<c.stream.packets.size()<<",\"shown\":"<<n.shown<<",\"pending_temp\":"<<c.pending_temp<<",\"fan_on\":"<<f.state<<",\"number_pending\":"<<c.number_pending[5]<<",\"light_pending\":"<<c.number_pending[7]<<",\"color_pending\":"<<c.select_pending[1]<<",\"target\":"<<c.target_temp<<",\"inflight\":"<<c.pending_temp_cmd<<",\"wire\":[";
+  std::cout<<"{\"switch_pending\":"<<c.switch_pending[SWITCH_SPALOCK]
+           <<",\"light_state\":"<<c.number_state[NUMBER_LIGHTS1_INTENSITY]
+           <<",\"light_retries\":"<<int(c.number_retry[NUMBER_LIGHTS1_INTENSITY])
+           <<",\"packets\":"<<c.stream.packets.size()<<",\"shown\":"<<n.shown<<",\"pending_temp\":"<<c.pending_temp<<",\"fan_on\":"<<f.state<<",\"number_pending\":"<<c.number_pending[5]<<",\"light_pending\":"<<c.number_pending[7]<<",\"color_pending\":"<<c.select_pending[1]<<",\"target\":"<<c.target_temp<<",\"inflight\":"<<c.pending_temp_cmd<<",\"wire\":[";
   if(!c.stream.packets.empty()){auto&p=c.stream.packets.back();for(size_t i=0;i<p.size();i++){if(i)std::cout<<',';std::cout<<int(p[i]);}}
   std::cout<<"]}\n";
 }

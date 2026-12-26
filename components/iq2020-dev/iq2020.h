@@ -400,6 +400,7 @@ protected:
 	int switch_state[SWITCHCOUNT];   // Current state of all switches
 	int switch_pending[SWITCHCOUNT];
 	uint8_t switch_retry[SWITCHCOUNT]{};
+	uint32_t switch_deadline[SWITCHCOUNT]{};
 #ifdef USE_IQ2020_SELECT
 	int select_state[SELECTCOUNT];   // Current state of all selects
 	int select_pending[SELECTCOUNT];
@@ -417,6 +418,7 @@ protected:
 	int number_pending[NUMBERCOUNT];
 	uint8_t number_retry[NUMBERCOUNT]{};
 	unsigned long number_deadline[NUMBERCOUNT]{};
+	uint8_t light_best_distance[4]{}; // Fewest steps left since each brightness request.
 #endif
 	unsigned long connectionKit = 0; // The time the spa connection kit was last seen
 	int version_poll_count = 0;     // Number of version poll attempts made

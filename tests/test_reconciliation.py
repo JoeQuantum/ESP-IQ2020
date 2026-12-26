@@ -101,6 +101,11 @@ class ControlsTests(NativeHarness):
         self.assertEqual(result['packets'], 2)
         self.assertEqual(result['wire'][5:-1], [2, 0x41, 104, 1, 150, 0, 0x80])
 
+    def test_paired_filter_write_never_reuses_an_expired_length(self):
+        result = self.success('controls', 'filter_expired')
+        self.assertEqual(result['wire'][5:-1], [2, 0x41, 120, 0, 30, 0, 0x80])
+        self.assertEqual(self.success('controls', 'filter_unknown')['packets'], 1)
+
     def test_U07_newer_temperature_survives_old_ack(self):
         self.assertEqual(self.results['temperature']['pending_temp'], 102)
 
@@ -118,6 +123,26 @@ class ControlsTests(NativeHarness):
 
     def test_independent_controls_keep_their_retry_budgets(self):
         self.assertEqual(self.success('controls','independent')['packets'],12)
+
+    def test_switch_and_salt_deadlines_across_timer_rollover(self):
+        before = self.success('controls', 'deadline_before')
+        self.assertEqual((before['packets'], before['switch_pending'], before['number_pending']), (4, 1, 0))
+        for mode in ('deadline', 'deadline_after'):
+            with self.subTest(mode=mode):
+                result = self.success('controls', mode)
+                self.assertEqual((result['packets'], result['switch_pending'], result['number_pending']), (2, -127, -127))
+                self.assertEqual(result['shown'], 3)
+
+    def test_switch_write_cannot_restart_exhausted_salt_retries(self):
+        result = self.success('controls', 'stale_salt')
+        self.assertEqual((result['packets'], result['number_pending'], result['shown']), (6, -127, 3))
+        self.assertEqual(result['wire'][5:-1], [0x0B, 0x1D, 2])
+
+    def test_blocking_uart_flush_can_expire_the_next_retry(self):
+        for mode in ('switch_slow_flush', 'light_slow_flush'):
+            with self.subTest(mode=mode):
+                # Two initial frames and one retry just before the deadline.
+                self.assertEqual(self.success('controls', mode)['packets'], 3)
 
     def test_readback_preserves_newer_number(self):
         result=self.success('controls','newer_number')
@@ -168,6 +193,32 @@ class ControlsTests(NativeHarness):
     def test_temperature_units_and_negative_delta(self):
         self.assertEqual(self.success('controls','temperature_negative')['wire'][8],255)
         self.assertEqual(self.success('controls','temperature_celsius')['wire'][8],1)
+
+    def test_status_cannot_retry_expired_temperature_before_loop_cleanup(self):
+        result = self.success('controls', 'temperature_late_report')
+        self.assertEqual((result['packets'], result['pending_temp'], result['inflight']), (1, -127, -127))
+
+    def test_invalid_intensities_neither_send_steps_nor_consume_retries(self):
+        result = self.success('controls', 'light_invalid')
+        self.assertEqual((result['packets'], result['light_state'], result['light_pending'], result['light_retries']),
+                         (1, 1, 2, 3))
+
+    def test_intensity_report_at_deadline_cannot_trigger_another_step(self):
+        result = self.success('controls', 'light_late')
+        self.assertEqual((result['packets'], result['light_pending']), (1, -127))
+
+    def test_intensity_progress_refreshes_retries_without_extending_deadline(self):
+        result = self.success('controls', 'light_progress')
+        self.assertEqual((result['packets'], result['light_pending'], result['light_state']), (1, -127, 2))
+        self.assertEqual(result['wire'][5:-1], [0x17, 0x02, 0, 3])
+
+    def test_intensity_moving_away_from_target_cannot_restart_exhausted_retries(self):
+        result = self.success('controls', 'light_regression')
+        self.assertEqual((result['packets'], result['light_pending'], result['light_state']), (0, -127, 0))
+
+    def test_oscillating_intensity_cannot_keep_replenishing_retries(self):
+        result = self.success('controls', 'light_oscillating')
+        self.assertEqual((result['packets'], result['light_pending'], result['light_state']), (6, -127, 1))
 
     def test_relative_light_retries_are_bounded(self):
         for case,key in [('light_budget','light_pending'),('color_budget','color_pending')]:

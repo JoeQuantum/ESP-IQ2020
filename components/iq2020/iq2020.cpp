@@ -186,8 +186,14 @@ void IQ2020Component::loop() {
 		next_retry = now + SWITCH_RETRY_TIME;
 		for (unsigned i = 0; i < SWITCHCOUNT; i++) {
 			if (switch_pending[i] == NOT_SET) continue;
-			if (active_ && switch_retry[i] > 0) switchAction(i, switch_pending[i], true);
-			else { switch_pending[i] = NOT_SET; switch_retry[i] = 0; setSwitchState(i, switch_state[i]); }
+			// A previous UART flush may have crossed this control's deadline.
+			if (active_ && switch_retry[i] > 0 && (int32_t)(::millis() - switch_deadline[i]) < 0) {
+				switchAction(i, switch_pending[i], true);
+			} else {
+				switch_pending[i] = NOT_SET;
+				switch_retry[i] = 0;
+				if (switch_state[i] != NOT_SET) setSwitchState(i, switch_state[i]);
+			}
 		}
 #ifdef USE_IQ2020_SELECT
 		for (unsigned i = SELECT_LIGHTS1_COLOR; i < SELECTCOUNT; i++) {
@@ -202,9 +208,17 @@ void IQ2020Component::loop() {
 #ifdef USE_IQ2020_NUMBER
 		for (unsigned i = 0; i < NUMBERCOUNT; i++) {
 			if (number_pending[i] == NOT_SET) continue;
-			if (active_ && i >= NUMBER_LIGHTS1_INTENSITY && i <= NUMBER_LIGHTS4_INTENSITY && (int32_t)(now - number_deadline[i]) < 0) continue;
-			if (active_ && (i < NUMBER_LIGHTS1_INTENSITY || i > NUMBER_LIGHTS4_INTENSITY) && number_retry[i] > 0) numberAction(i, number_pending[i], true);
-			else { number_pending[i] = NOT_SET; number_retry[i] = 0; setNumberState(i, number_state[i]); }
+			if (active_ && (int32_t)(::millis() - number_deadline[i]) < 0) {
+				// Relative brightness steps require a fresh light status.
+				if (i >= NUMBER_LIGHTS1_INTENSITY && i <= NUMBER_LIGHTS4_INTENSITY) continue;
+				if (number_retry[i] > 0) {
+					numberAction(i, number_pending[i], true);
+					continue;
+				}
+			}
+			number_pending[i] = NOT_SET;
+			number_retry[i] = 0;
+			setNumberState(i, number_state[i]);
 		}
 #endif
 	}
@@ -878,7 +892,17 @@ int IQ2020Component::processIQ2020Command() {
 #ifdef USE_IQ2020_NUMBER
 			for (int i = 0; i < 4; i++) {
 				const unsigned id = NUMBER_LIGHTS1_INTENSITY + i;
-				setNumberState(id, processingBuffer[8 + i]);
+				const int intensity = processingBuffer[8 + i];
+				if (!validNumberValue(id, intensity)) continue;
+				// Only new progress restores retries. Oscillating reports keep the original deadline and budget.
+				if (number_pending[id] != NOT_SET) {
+					const int remaining = std::abs(number_pending[id] - intensity);
+					if (remaining < light_best_distance[i]) {
+						light_best_distance[i] = remaining;
+						number_retry[id] = SWITCH_RETRY_COUNT;
+					}
+				}
+				setNumberState(id, intensity);
 				if (number_pending[id] != NOT_SET) numberAction(id, number_pending[id], true);
 			}
 #endif
@@ -1248,8 +1272,13 @@ void IQ2020Component::switchAction(unsigned int switchid, int state, bool retry)
 	if (state < 0 || state > maximum) return;
 	if (switchid == SWITCH_ACTIVE) { set_active(state != 0); return; }
 	if (!active_) return;
-	if (retry) { if (switch_retry[switchid] == 0) return; switch_retry[switchid]--; }
-	else { switch_retry[switchid] = SWITCH_RETRY_COUNT; }
+	if (retry) {
+		if (switch_retry[switchid] == 0) return;
+		switch_retry[switchid]--;
+	} else {
+		switch_retry[switchid] = SWITCH_RETRY_COUNT;
+		switch_deadline[switchid] = ::millis() + CONTROL_READBACK_TIMEOUT;
+	}
 	ESP_LOGD(TAG, "switchAction, switchid = %d, status = %d", switchid, state);
 	switch (switchid) {
 	case SWITCH_LIGHTS: { // Spa Lights Switch
@@ -1440,7 +1469,12 @@ void IQ2020Component::numberAction(unsigned int numberid, int value, bool retry)
 	if (!validNumberValue(numberid, value)) return;
 	if (numberid >= NUMBER_LIGHTS1_INTENSITY && numberid <= NUMBER_LIGHTS4_INTENSITY && number_state[numberid] == NOT_SET) return;
 	if (retry) {
-		if (number_retry[numberid] == 0) { number_pending[numberid] = NOT_SET; return; }
+		// A light status can arrive in read() before loop() checks deadlines.
+		if (number_retry[numberid] == 0 || (int32_t)(::millis() - number_deadline[numberid]) >= 0) {
+			number_pending[numberid] = NOT_SET;
+			number_retry[numberid] = 0;
+			return;
+		}
 		number_retry[numberid]--;
 	} else {
 		number_retry[numberid] = SWITCH_RETRY_COUNT;
@@ -1515,7 +1549,8 @@ void IQ2020Component::numberAction(unsigned int numberid, int value, bool retry)
 	{
 		// Both lengths are written together, so the other one must be known first
 		int other = (numberid == NUMBER_FILTER1_LENGTH) ? NUMBER_FILTER2_LENGTH : NUMBER_FILTER1_LENGTH;
-		int other_value = (number_pending[other] != NOT_SET) ? number_pending[other] : number_state[other];
+		const bool other_pending = number_pending[other] != NOT_SET && (int32_t)(::millis() - number_deadline[other]) < 0;
+		int other_value = other_pending ? number_pending[other] : number_state[other];
 		if (other_value == NOT_SET) { number_pending[numberid] = NOT_SET; return; }
 		int f1 = (numberid == NUMBER_FILTER1_LENGTH) ? value : other_value;
 		int f2 = (numberid == NUMBER_FILTER2_LENGTH) ? value : other_value;
@@ -1532,8 +1567,14 @@ void IQ2020Component::numberAction(unsigned int numberid, int value, bool retry)
 		if (number_state[numberid] == NOT_SET) return;
 		number_pending[numberid] = value;
 		int current = number_state[numberid];
+		if (!retry) light_best_distance[numberid - NUMBER_LIGHTS1_INTENSITY] = std::abs(value - current);
 		int cmdsent = 0;
 		while (current != value) {
+			if (retry && (int32_t)(::millis() - number_deadline[numberid]) >= 0) {
+				number_pending[numberid] = NOT_SET;
+				number_retry[numberid] = 0;
+				break;
+			}
 			if (current > value) {
 				//ESP_LOGD(TAG, "** MOVE BRIGHTNESS DOWN %d from %d to %d", selectid, current, number_pending[selectid]);
 				unsigned char cmd[] = { 0x17, 0x02, (unsigned char)(numberid - NUMBER_LIGHTS1_INTENSITY), 0x02 };
@@ -1617,7 +1658,8 @@ void IQ2020Component::reconcileTemperature() {
 	if (!std::isfinite(target_temp) || target_temp == NOT_SET) return;
 	pending_temp_cmd = NOT_SET; // Only an authoritative status releases an in-flight delta.
 	if (pending_temp == NOT_SET) return;
-	if (target_temp == pending_temp || !active_ || pending_temp_retry == 0) {
+	if (target_temp == pending_temp || !active_ || pending_temp_retry == 0 ||
+		(int32_t)(::millis() - temp_command_deadline_) >= 0) {
 		pending_temp = NOT_SET;
 		pending_temp_retry = 0;
 		return;
