@@ -64,7 +64,7 @@
 #define NUMBER_AUDIO_BALANCE 3         // Audio balance (-5 to 5)
 #define NUMBER_AUDIO_SUBWOOFER 4       // Audio subwoofer (0 to 11) - "This one goes to 11".
 #define NUMBER_SALT_POWER 5            // ACE/Freshwater Salt System Power Level (0 to 10)
-#define NUMBER_SALT_STATUS 6           // ACE Status (0 to 15)
+#define NUMBER_SALT_STATUS 6           // ACE Status control (0 to 7)
 #define NUMBER_LIGHTS1_INTENSITY 7     // Underwater lights intensity (0 to 5)
 #define NUMBER_LIGHTS2_INTENSITY 8     // Bartop lights intensity (0 to 5)
 #define NUMBER_LIGHTS3_INTENSITY 9     // Pillow lights intensity (0 to 5)
@@ -129,6 +129,10 @@ struct IQ2020Response {
 	bool recent(uint32_t timeout) const { return seen && age_ms < timeout; }
 };
 
+#ifdef USE_IQ2020_NUMBER
+bool validNumberValue(unsigned numberid, int value);
+#endif
+
 class IQ2020Component : public esphome::Component, public esphome::api::CustomAPIDevice {
 public:
 	IQ2020Component() = default;
@@ -141,23 +145,7 @@ public:
 	void set_ace_emulation(bool ace_emulation) { this->ace_emulation_ = ace_emulation; }
 	void set_freshwater_emulation(bool freshwater_emulation) { this->freshwater_emulation_ = freshwater_emulation; }
 	void set_audio_emulation(bool audio_emulation) { this->audio_emulation_ = audio_emulation; }
-	void set_active(bool active) {
-		this->active_ = active;
-		activate_at_ = 0;
-		if (!active) {
-			for (unsigned i = 0; i < SWITCHCOUNT; i++) { switch_pending[i] = NOT_SET; switch_retry[i] = 0; }
-#ifdef USE_IQ2020_SELECT
-			for (unsigned i = 0; i < SELECTCOUNT; i++) { select_pending[i] = NOT_SET; select_retry[i] = 0; }
-			for (auto &request : lights_cycle_request) request = 0;
-#endif
-#ifdef USE_IQ2020_NUMBER
-			for (unsigned i = 0; i < NUMBERCOUNT; i++) { number_pending[i] = NOT_SET; number_retry[i] = 0; }
-#endif
-			pending_temp = pending_temp_cmd = NOT_SET;
-			pending_temp_retry = 0;
-		}
-		setSwitchState(SWITCH_ACTIVE, active_);
-	}
+	void set_active(bool active);
 	void set_delay_start(int delay_start) { this->delay_start_ = delay_start; }
 	void set_old_clock(bool old_clock) { this->old_clock_ = old_clock; }
 	void set_coolzone_enabled(bool coolzone_enabled) { this->coolzone_enabled_ = coolzone_enabled; }
@@ -416,6 +404,7 @@ protected:
 	int select_state[SELECTCOUNT];   // Current state of all selects
 	int select_pending[SELECTCOUNT];
 	uint8_t select_retry[SELECTCOUNT]{};
+	uint32_t audio_readback_at_ = 0;
 	unsigned long select_deadline[SELECTCOUNT]{};
 	int lights_cycle_on[4] = { 0, 0, 0, 0 };      // Per light zone: color cycle running (lights status byte 12+zone)
 	int lights_cycle_speed[4] = { 0, 0, 0, 0 };   // Per light zone: color cycle speed 0-3 (lights status byte 16+zone)

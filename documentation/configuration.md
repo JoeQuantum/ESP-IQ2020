@@ -669,10 +669,16 @@ On supporting boards, numbers 11 and 12 set filter lengths in 30-minute steps
 from 0 to 360 minutes. Writing either requires a known companion length. Switch
 11 controls economy mode.
 
-Optional number `maximum` is a 1–5 brightness limit; 0 retains the default. Number requests must be
-finite integral values within the datapoint's range. Salt output accepts 0–10;
-zero uses the existing FreshWater or legacy ACE route according to the observed
-module. Both routes have packet tests. A [live test on a Hot Spring Aria](https://github.com/Ylianst/ESP-IQ2020/pull/136#issuecomment-8056684149)
+The optional `maximum` on a number caps writes to that control. Omit it or set
+it to 0 to use the native range. A Salt Power request of 8 with `maximum: 5`
+sends 5. A request of 0 still sends 0. The cap also applies to audio, lighting
+and filter controls. Filter caps must be multiples of 30 minutes. The driver
+rejects fractional or out-of-range requests before applying a cap. A cap
+does not change the value reported by the controller.
+
+Salt Power (datapoint 5) accepts 0–10. The separate ACE Status control
+(datapoint 6) accepts 0–7. The driver sends zero through the FreshWater
+or legacy ACE route according to the observed module. Both routes have packet tests. A [live test on a Hot Spring Aria](https://github.com/Ylianst/ESP-IQ2020/pull/136#issuecomment-8056684149)
 confirmed that the reported setting held at zero until restored to one.
 
 `text_sensor.versionstr` is optional. RTC/status-only text configurations can omit
@@ -718,12 +724,16 @@ A changed report updates the displayed actual value while preserving a different
 newer requested value. A reply with no echoed value does not identify which
 request succeeded and cannot be used to publish the latest requested value.
 
-Each switch/absolute number/audio-source request receives three retries after its
-initial attempt, spaced by at least 200 ms. New user intent replaces that control's
-pending target and budget without consuming another control's budget. Expiry clears
-pending state; it does not claim success. Relative light retries require status
-feedback. Stalled steps have a three-retry limit. Light requests expire after five seconds
-without settlement. No fresh status means no blind replay of light steps.
+Switches and absolute numbers allow up to three retries at least 200 ms apart.
+A new request replaces the pending target and retry budget for that control.
+Relative light steps require fresh status feedback and allow three retries
+before the five-second deadline.
+
+Audio Source keeps the existing labels `iPOD`, `TV`, `Aux` and `Bluetooth`.
+The driver sends a source change once. If the controller has yet to report
+the requested source, the driver asks for audio status up to three times
+within five seconds. An acknowledgement without a source leaves the displayed
+label unchanged. A matching report or switching to passive mode ends the checks.
 
 The default climate control range matches the controller commands. With
 `celsius: false`, the range is 80–104 °F (60–104 °F with CoolZone). With

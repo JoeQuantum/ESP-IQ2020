@@ -38,6 +38,21 @@ class ControlsSchemaTests(unittest.TestCase):
                     with self.assertRaisesRegex(cv.Invalid, 'datapoint'):
                         self.schema(platform)(self.config(platform, value))
 
+    def test_number_maximum_accepts_native_ranges_and_custom_caps(self):
+        for datapoint, limit in enumerate((100, 5, 5, 5, 11, 10, 7, 5, 5, 5, 5, 360, 360)):
+            for maximum in (0, 120 if datapoint in (11, 12) else 3, limit):
+                with self.subTest(datapoint=datapoint, maximum=maximum):
+                    config = self.schema('number')(dict(self.config('number', datapoint), maximum=maximum))
+                    self.assertEqual(config['maximum'], maximum)
+            with self.subTest(datapoint=datapoint), self.assertRaisesRegex(cv.Invalid, 'maximum'):
+                self.schema('number')(dict(self.config('number', datapoint), maximum=limit + 1))
+
+    def test_number_maximum_rejects_invalid_caps(self):
+        for datapoint, maximum in [(5, -1), (5, 4.5), (5, True), (11, 45), (12, 359)]:
+            with self.subTest(datapoint=datapoint, maximum=maximum):
+                with self.assertRaisesRegex(cv.Invalid, 'maximum'):
+                    self.schema('number')(dict(self.config('number', datapoint), maximum=maximum))
+
     def test_fan_speed_counts(self):
         for value in [0, 3, 999]:
             with self.assertRaisesRegex(cv.Invalid, 'speeds'):

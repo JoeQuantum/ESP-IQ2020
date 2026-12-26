@@ -1,6 +1,14 @@
 # Control and optional-platform validation
 
-## Refresh against upstream `9f83ba3`
+## Control compatibility
+
+The host tests verify the four audio labels in both directions and exercise
+delayed, missing and mismatched replies after audio discovery. They also check
+the bytes sent for capped salt, volume and filter requests, including zero
+salt output. The full example compiles with an optional, disabled controller
+reboot button (datapoint 3).
+
+## Earlier refresh against upstream `9f83ba3`
 
 The refreshed branch retains upstream IQ retries, lighting cycle behavior and
 filter and economy controls. Physical salt requests and transmission echoes
@@ -16,7 +24,7 @@ An unchanged or value-less controller reply can incorrectly settle a newer reque
 
 - Validate platform datapoints, speed counts, runtime requests and received control values before indexing or calculating relative steps. Reject unsupported fan datapoint 3, whose previous arithmetic route reaches salt boost.
 - Publish reported number/select values, retain a differing newer target, and treat value-less ACKs as a reason to poll rather than confirmation of the latest request.
-- Allow three additional control attempts; relative light retries require feedback and expire after five seconds. Temperature requests allow two further readback-driven attempts and expire after 15 seconds. Disabling active mode clears queued intent.
+- Allow up to three retries for switches and absolute numbers. Relative light retries require feedback and expire after five seconds. Temperature requests allow two further readback-driven attempts and expire after 15 seconds. Disabling active mode clears queued intent.
 - Preserve omitted fields in partial fan calls; allow output zero through the existing FreshWater and ACE routes.
 - Guard optional platform dependencies, initialize optional sensor pointers, implement read-only `sensor.salt_power`, make version text optional, discover IQ for any configured IQ measurement, and preserve discovery attempts during startup delay/passive mode.
 
@@ -73,7 +81,6 @@ maintained/legacy production files match the reviewed complete implementation
 (byte-for-byte except for a C++ helper relocation and comments). The source
 checkout and its uncommitted changes were preserved.
 
-Companion drafts: [protocol safety #135](https://github.com/Ylianst/ESP-IQ2020/pull/135),
+Related changes include [protocol safety #135](https://github.com/Ylianst/ESP-IQ2020/pull/135),
 [control/platform #136](https://github.com/Ylianst/ESP-IQ2020/pull/136), and
-[metadata #137](https://github.com/Ylianst/ESP-IQ2020/pull/137). Each targets upstream
-`main` independently; shared test helpers are identical additions.
+[metadata #137](https://github.com/Ylianst/ESP-IQ2020/pull/137).

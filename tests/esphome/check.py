@@ -36,7 +36,7 @@ def configs():
         'iq_connected': {'name': 'IQ connected'},
     }
     control = {
-        'number': [{'platform': 'iq2020', 'name': 'Salt output', 'datapoint': 5}],
+        'number': [{'platform': 'iq2020', 'name': 'Salt output', 'datapoint': 5, 'maximum': 10}],
         'switch': [{'platform': 'iq2020', 'name': 'Boost', 'datapoint': 8}],
         'fan': [{'platform': 'iq2020', 'name': 'Jets', 'datapoint': 0, 'speeds': 2}],
         'climate': [{'platform': 'iq2020', 'name': 'Temperature', 'celsius': False}],
@@ -56,7 +56,7 @@ def configs():
                                         'iq_poll_interval': '4min', 'iq_stale_timeout': '5min'},
                  'time': [{'platform': 'homeassistant', 'timezone': 'UTC'}],
                  'sensor': [{**chemistry[0], **diagnostics}],
-                 'number': control['number'] + [{'platform': 'iq2020', 'name': 'Filter 1', 'datapoint': 11}, {'platform': 'iq2020', 'name': 'Filter 2', 'datapoint': 12}],
+                 'number': control['number'] + [{'platform': 'iq2020', 'name': 'Filter 1', 'datapoint': 11, 'maximum': 120}, {'platform': 'iq2020', 'name': 'Filter 2', 'datapoint': 12}],
                  'switch': control['switch'] + [{'platform': 'iq2020', 'name': 'Economy', 'datapoint': 11}],
                  'select': select + [
                      {'platform': 'iq2020', 'name': 'Solid colors', 'datapoint': 1, 'options': ['Violet', 'Blue', 'Cyan', 'Green', 'White', 'Yellow', 'Red']},

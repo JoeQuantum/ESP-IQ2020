@@ -67,6 +67,7 @@ public:
     int lights_cycle_on[4] = {}, lights_cycle_speed[4] = {}, lights_color_raw[4] = {1,1,1,1};
     int lights_cycle_request[4] = {}, lights_cycle_frozen[4] = {};
     unsigned char processingBuffer[256] = {};
+    uint32_t audio_readback_at_ = 0;
     unsigned long next_poll = 0, next_retry = 0;
     int cmdlen = 140, ace_status = 0;
     bool active_ = true;
@@ -424,6 +425,7 @@ public:
     bool iq_recovery_pending_ = false;
     uint32_t last_diagnostics_ = 0, checksum_errors_ = 0, last_iq_poll = 0;
     int got_audio_data = 0;
+    uint32_t audio_readback_at_ = 0;
     int select_pending[SELECTCOUNT], select_state[SELECTCOUNT] = {};
     uint8_t select_retry[SELECTCOUNT] = {};
     unsigned long select_deadline[SELECTCOUNT] = {};
@@ -577,6 +579,58 @@ void cadence() {
     require(stream.sent.size() == count + 1, "Wrapped deadline must not trigger early");
     clock_ms += 68000; c.loop();
     require(stream.sent.size() == count + 2, "Wrapped deadline must still fire");
+}
+void audioReadback() {
+    Stream stream;
+    IQ2020Component c(&stream);
+    c.got_audio_data = 5;  // Discovery already succeeded.
+    c.select_pending[SELECT_AUDIO_SOURCE] = 4;
+    c.select_retry[SELECT_AUDIO_SOURCE] = SWITCH_RETRY_COUNT;
+    c.select_deadline[SELECT_AUDIO_SOURCE] = 4900;
+    c.audio_readback_at_ = 0;
+    c.next_poll = 0;
+    clock_ms = UINT32_MAX; c.loop();
+    require(stream.sent.empty(), "No early readback before rollover");
+    clock_ms = 0; c.loop();
+    require(stream.sent.size() == 1 && stream.sent.back()[5] == 0x19 && stream.sent.back()[6] == 0x01,
+            "Explicit status query wins over a due general poll after discovery");
+    // Startup discovery must not issue a second audio query for a pending request.
+    c.got_audio_data = 0;
+    c.select_state[SELECT_AUDIO_SOURCE] = NOT_SET;
+    clock_ms = 99; c.loop();
+    require(stream.sent.size() == 1, "Leave time for audio status");
+    clock_ms = 100; c.loop();
+    require(stream.sent.size() == 2 && stream.sent.back()[5] == 2, "Resume the deferred general poll");
+    require(c.got_audio_data == 0, "Pending readback must preserve discovery attempts");
+    c.got_audio_data = 5;
+    c.onControllerStatus();
+    clock_ms = 1000; c.loop();
+    require(stream.sent.size() == 3 && stream.sent.back()[5] == 0x19, "General status cannot postpone audio readback");
+    c.active_ = false;
+    clock_ms = 2000; c.loop();
+    c.active_ = true;
+    clock_ms = 3000; c.loop();
+    require(stream.sent.size() == 3 && c.select_pending[SELECT_AUDIO_SOURCE] == NOT_SET, "Passive mode cancels readback");
+#ifdef USE_SENSOR
+    Sensor sensor;
+    c.iq_ph_sensor_ = &sensor;
+    c.onIQStatus();
+    c.iq_poll_interval_ = 5000;
+    c.select_pending[SELECT_AUDIO_SOURCE] = 2;
+    c.select_retry[SELECT_AUDIO_SOURCE] = SWITCH_RETRY_COUNT;
+    c.select_deadline[SELECT_AUDIO_SOURCE] = 12900;
+    c.audio_readback_at_ = 8000;
+    c.next_poll = 8000;
+    clock_ms = 8000; c.loop();
+    require(stream.sent.size() == 4 && stream.iq_count() == 1, "IQ and audio queries must not collide");
+    clock_ms = 8999; c.loop();
+    require(stream.sent.size() == 4 && c.select_retry[SELECT_AUDIO_SOURCE] == SWITCH_RETRY_COUNT,
+            "Deferring for an IQ reply cannot consume audio query attempts");
+    clock_ms = 9000; c.loop();
+    require(stream.sent.size() == 5 && stream.sent.back()[5] == 0x19, "Resume audio readback after IQ");
+    clock_ms = 9100; c.loop();
+    require(stream.sent.size() == 6 && stream.sent.back()[5] == 2, "Resume general status after both queries");
+#endif
 }
 void diagnostics() {
     Stream stream;
@@ -838,6 +892,7 @@ int main(int argc, char **argv) {
         if (name == "startup") startup();
         else if (name == "retry") retry();
         else if (name == "cadence") cadence();
+        else if (name == "audio-readback") audioReadback();
         else if (name == "diagnostics") diagnostics();
         else if (name == "counters") counters();
         else if (name == "routine") routine();
@@ -885,7 +940,7 @@ class PollingTests(unittest.TestCase):
 
     def run_case(self, name):
         for executable in self.executables:
-            if executable.stem.endswith("-audio") and name != "cadence":
+            if executable.stem.endswith("-audio") and name not in ("cadence", "audio-readback"):
                 continue
             with self.subTest(configuration=executable.name):
                 result = subprocess.run([str(executable), name], capture_output=True, text=True)
@@ -899,6 +954,9 @@ class PollingTests(unittest.TestCase):
 
     def test_configured_poll_rate_after_audio_or_lights_only(self):
         self.run_case("cadence")
+
+    def test_audio_readback_arbitration_and_rollover(self):
+        self.run_case("audio-readback")
 
     def test_independent_response_ages_health_and_rollover(self):
         self.run_case("diagnostics")

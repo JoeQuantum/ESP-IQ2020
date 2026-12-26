@@ -41,9 +41,8 @@ def generate(kind, component=COMPONENT):
         methods.append('Limits visualLimits(bool celsius, bool coolzone_) { Limits traits;\n'
                        + limits + 'return traits; }')
         methods += [block(source, f'void IQ2020Component::{name}(') for name in
-                   ['buttonAction', 'numberAction', 'setNumberState', 'loop', 'sendIQ2020Command', 'switchAction', 'setSwitchState',
+                   ['set_active', 'buttonAction', 'numberAction', 'setNumberState', 'loop', 'sendIQ2020Command', 'switchAction', 'setSwitchState',
                     'selectAction', 'setSelectState', 'setTempAction', 'sendPendingTemperature', 'reconcileTemperature']]
-        methods.append(block((COMPONENT / 'iq2020.h').read_text(), 'void set_active(').replace('void set_active(', 'void IQ2020Component::set_active('))
         methods += [block((COMPONENT / 'number/iq2020_number.cpp').read_text(), 'void IQ2020Number::control('),
                     block((COMPONENT / 'fan/iq2020_fan.cpp').read_text(), 'void IQ2020Fan::control(')]
         start = source.index('// IQ2020 -> Salt System Request')
@@ -56,6 +55,10 @@ def generate(kind, component=COMPONENT):
         salt_status = block(controller, 'if ((cmdlen == 26) && (processingBuffer[5] == 0x1E)')
         methods.append('void IQ2020Component::saltFrame(unsigned char *processingBuffer, int cmdlen) {\n'
                        + source[start:end] + guard + '\n' + salt_ack + '\n' + salt_status + '\n}\n}')
+        audio_ack = block(source, 'if ((cmdlen == 9) && (processingBuffer[5] == 0x19)')
+        audio_status = block(source, 'if ((cmdlen == 19) && (processingBuffer[5] == 0x19)')
+        methods.append('void IQ2020Component::audioFrame(unsigned char *processingBuffer, int cmdlen) {\n'
+                       + audio_ack + '\n' + audio_status + '\n}')
         ack = block(source, 'if ((pending_temp != NOT_SET) && (cmdlen == 9)')
         methods.append('void IQ2020Component::acknowledgeTemperature() { int cmdlen=9; unsigned char processingBuffer[9]={0,0,0,0,0,1,9,6,0};\n' + ack + '\n}')
     elif kind == 'rx':
@@ -81,7 +84,9 @@ def generate(kind, component=COMPONENT):
         end = source.index('#ifdef USE_SENSOR\n\t\t\t// Temperature sensors', start)
         methods += ['void IQ2020Component::temperatures(){float heaterActive=0;\n' + source[start:end] + '\n}']
     elif kind == 'select':
-        methods = [block((component / 'select/iq2020_select.cpp').read_text(), 'void IQ2020Select::publish_state_ex(')]
+        select = (component / 'select/iq2020_select.cpp').read_text()
+        methods = [block(select, f'void IQ2020Select::{name}(')
+                   for name in ('setup', 'control', 'publish_state_ex')]
     elif kind == 'outbound':
         methods = [block(source, 'void IQ2020Component::sendIQ2020Command(')]
     elif kind == 'poll':

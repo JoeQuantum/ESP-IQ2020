@@ -14,6 +14,35 @@ class ControlsTests(NativeHarness):
             with self.subTest(case=case):
                 self.assertEqual(self.success('controls', case)['packets'], 0)
 
+    def test_salt_maximum_caps_write_and_pending_target(self):
+        for mode, expected in [('limit_salt', 5), ('limit_zero', 0), ('limit_default', 10)]:
+            with self.subTest(mode=mode):
+                result = self.success('controls', mode)
+                self.assertEqual(result['wire'][7], expected)
+                self.assertEqual(result['number_pending'], expected)
+                self.assertEqual(result['shown'], 3)
+
+    def test_maximum_respects_each_control_and_rejects_invalid_requests(self):
+        for mode in ('limit_invalid', 'limit_step'):
+            self.assertEqual(self.success('controls', mode)['packets'], 0)
+        self.assertEqual(self.success('controls', 'limit_volume')['wire'][8], (75 >> 2) + 15)
+        self.assertEqual(self.success('controls', 'limit_treble')['wire'][8], 252)
+        self.assertEqual(self.success('controls', 'limit_light')['light_pending'], 3)
+        self.assertEqual(self.success('controls', 'limit_filter')['wire'][5:-1], [2, 65, 120, 0, 30, 0, 128])
+
+    def test_audio_labels_round_trip(self):
+        for value, label in enumerate(['iPOD', 'TV', 'Aux', 'Bluetooth'], start=1):
+            self.assertEqual(self.success('select', '0', 'audio', str(value)), {'published': 1, 'shown': label})
+        for value in ('0', '5'):
+            self.assertEqual(self.success('select', '0', 'audio', value)['published'], 0)
+
+    def test_audio_source_uses_bounded_status_reads_after_one_write(self):
+        for case, reads in [('immediate', 0), ('delayed', 2), ('timeout', 3), ('lost', 3), ('passive', 0)]:
+            with self.subTest(case=case):
+                result = self.success('controls', 'audio_' + case)
+                self.assertEqual(result['packets'], 1 + reads)
+                self.assertEqual(result['wire'][5:-1], [0x19, 1] if reads else [0x19, 0, 3, 3, 0])
+
     def test_output_packet_and_checksum(self):
         wire = self.results['normal']['wire']
         self.assertEqual(wire[1:5], [0x29, 1, 15, 0x40])
